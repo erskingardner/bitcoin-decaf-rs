@@ -13,7 +13,7 @@ use crate::{
     scalar::{self, Scalar, from_id},
     schnorr,
 };
-use alloc::{collections::BTreeSet, vec::Vec};
+use alloc::vec::Vec;
 use rand_core::TryCryptoRng;
 use shake::Update;
 use zeroize::{ZeroizeOnDrop, Zeroizing};
@@ -29,9 +29,8 @@ pub struct PublicKeyPackage {
 impl PublicKeyPackage {
     /// Import authenticated commitments. Their count sets the threshold.
     /// This suite requires every coefficient commitment to be non-identity.
-    /// Checks every registered share for identity. Rejects shares equal up to
-    /// sign to another share or the group key, including for non-signers.
-    /// Bound both sizes before import. This costs O(n × threshold) group operations.
+    /// Import does not test the polynomial. No check of public commitments
+    /// can show that its coefficients are independent and secret.
     /// The caller must establish the dealer or external setup's trustworthiness.
     pub fn from_commitments(n: u16, commitments: &[VerifyingKey]) -> Result<Self, Error> {
         if !(2..=usize::from(n)).contains(&commitments.len()) {
@@ -42,29 +41,11 @@ impl PublicKeyPackage {
         for c in commitments {
             h.update(&c.bytes);
         }
-        let package = Self {
+        Ok(Self {
             n,
             coefficients: commitments.to_vec(),
             fingerprint: hash::finish(h),
-        };
-        // A public zero is a known interpolation point for every signing
-        // subset. Checking just the signers would miss a reduced threshold.
-        // A holder of x also knows -x. Treat the group key as slot zero
-        // and compare canonical encodings modulo this sign ambiguity.
-        let mut seen = BTreeSet::new();
-        for id in 0..=n {
-            let point = if id == 0 {
-                package.verifying_key().point
-            } else {
-                package.evaluate(id)
-            };
-            if bool::from(point.is_identity())
-                || !seen.insert(point.encode().min(point.neg().encode()))
-            {
-                return Err(Error::InvalidPoint);
-            }
-        }
-        Ok(package)
+        })
     }
 
     /// The number of shareholders.
@@ -93,14 +74,11 @@ impl PublicKeyPackage {
     }
 
     /// Evaluate the public polynomial at an identifier to obtain its verification share.
+    /// An identity share is an error: that identifier can never sign.
     pub fn verifying_share(&self, id: u16) -> Result<VerifyingKey, Error> {
         if id == 0 || id > self.n {
             return Err(Error::InvalidParticipant);
         }
-        VerifyingKey::new(self.evaluate(id))
-    }
-
-    fn evaluate(&self, id: u16) -> Point {
         let x = from_id(id);
         let mut power = Scalar::ONE;
         let mut sum = self.coefficients[0].point;
@@ -108,7 +86,7 @@ impl PublicKeyPackage {
             power *= x;
             sum = sum.add(&group::mul_vartime(power, c.point));
         }
-        sum
+        VerifyingKey::new(sum)
     }
 }
 
@@ -178,6 +156,8 @@ impl SecretShare {
 
 /// Split a key into n shares using a trusted dealer and a threshold in 2..=n.
 /// The dealer knows the secret key. Keep it and the shares off the coordinator.
+/// Fails on a zero coefficient or share. Nothing else tests the polynomial: an
+/// `rng` whose output repeats or can be predicted lowers the real threshold.
 pub fn deal(
     key: &SigningKey,
     threshold: u16,
@@ -262,7 +242,7 @@ impl<'a> Session<'a> {
         let pk = public.verifying_key();
         let mut signers = Vec::with_capacity(list.len());
         let mut sum = Point::IDENTITY;
-        for (index, &(id, nonce)) in list.iter().enumerate() {
+        for &(id, nonce) in list {
             let binding = hash::scalar(
                 b"FROST-Decaf448/v1/binding",
                 &[
@@ -279,7 +259,9 @@ impl<'a> Session<'a> {
             signers.push((
                 id,
                 Terms {
-                    index,
+                    // A failed check names the signer. A list position could
+                    // be mistaken for another signer's identifier.
+                    index: usize::from(id),
                     key,
                     nonce,
                     binding,
@@ -326,6 +308,7 @@ impl<'a> Session<'a> {
     }
 
     /// Verify each response in commitment-list order and check the final Schnorr signature.
+    /// A failed response is reported with its participant identifier.
     pub fn aggregate(&self, partials: &[(u16, PartialSignature)]) -> Result<Signature, Error> {
         if partials.len() != self.signers.len() {
             return Err(Error::InvalidCount);

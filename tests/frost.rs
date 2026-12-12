@@ -2,7 +2,7 @@
 #![cfg(feature = "frost")]
 mod common;
 use bitcoin_decaf::{
-    Error, PartialSignature, PublicNonce,
+    Error, PartialSignature, PublicNonce, SigningKey,
     frost::{PublicKeyPackage, SecretShare, Session, deal},
 };
 use common::*;
@@ -73,13 +73,13 @@ fn python_transcript_and_wire_import() {
     );
     assert_eq!(
         session.verify_partial(5, &partials[0].1),
-        Err(Error::InvalidPartial(2))
+        Err(Error::InvalidPartial(5))
     );
     partials.swap(0, 1);
     assert_eq!(session.aggregate(&partials), Err(Error::InvalidParticipant));
     partials.swap(0, 1);
     partials[1].1 = partials[0].1;
-    assert_eq!(session.aggregate(&partials), Err(Error::InvalidPartial(1)));
+    assert_eq!(session.aggregate(&partials), Err(Error::InvalidPartial(3)));
 }
 
 #[test]
@@ -157,12 +157,23 @@ fn rejects_bad_dealer_inputs_and_unverified_shares() {
     ] {
         assert_eq!(SecretShare::from_bytes(&pkg, 1, &bad).unwrap_err(), err);
     }
-    assert!(PublicKeyPackage::from_commitments(1, pkg.commitments()).is_err());
-    let bad = PublicKeyPackage::from_commitments(
-        2,
-        &[root.verifying_key(), root.verifying_key().negate()],
+    // Package import checks the counts and nothing else: a threshold in 2..=n.
+    for (n, threshold) in [(1, 2), (3, 1)] {
+        assert_eq!(
+            PublicKeyPackage::from_commitments(n, &pkg.commitments()[..threshold]).unwrap_err(),
+            Error::InvalidCount
+        );
+    }
+}
+
+#[test]
+fn dealer_rejects_a_zero_share() {
+    // The key is minus the dealer's one draw a, so f(x) = a*x - a vanishes at identifier one.
+    let key = SigningKey::generate(&mut Fixture(40)).unwrap().negate();
+    assert_eq!(
+        deal(&key, 2, 3, &mut Fixture(40)).unwrap_err(),
+        Error::ZeroScalar
     );
-    assert!(matches!(bad, Err(Error::InvalidPoint)));
 }
 
 #[test]
@@ -203,19 +214,23 @@ fn rejects_bad_participant_lists_and_session_substitution() {
 }
 
 #[test]
-fn rejects_identity_share_even_outside_signing_subset() {
-    // f(x) = 5 - x. Any holder plus the public zero at 5 can interpolate f(0).
+fn identity_share_is_rejected_at_use_not_at_import() {
+    // f(x) = 5 - x. Import evaluates no shares, so it accepts the package.
+    // Identifier 5 has no key, and a session must not take it as a signer.
     let c = [key(5).verifying_key(), key(1).verifying_key().negate()];
-    let smaller = PublicKeyPackage::from_commitments(4, &c).unwrap();
-    assert_eq!(smaller.verifying_share(4).unwrap(), key(1).verifying_key());
+    let package = PublicKeyPackage::from_commitments(5, &c).unwrap();
+    assert_eq!(package.verifying_share(4).unwrap(), key(1).verifying_key());
+    assert_eq!(package.verifying_share(5), Err(Error::InvalidPoint));
+    let four = SecretShare::from_bytes(&package, 4, &scalar(1)).unwrap();
+    let n = four.commit(MSG, &mut Fixture(9)).unwrap().public_nonce();
     assert!(matches!(
-        PublicKeyPackage::from_commitments(5, &c),
+        Session::new(&package, &[(4, n), (5, n)], MSG),
         Err(Error::InvalidPoint)
     ));
 }
 
 #[test]
-fn copied_nonce_pair_fails_at_the_copiers_position() {
+fn copied_nonce_pair_fails_at_the_copiers_identifier() {
     let (pkg, shares) = deal(&key(23), 2, 3, &mut Fixture(16)).unwrap();
     let secret = shares[0].commit(MSG, &mut Fixture(17)).unwrap();
     let n = secret.public_nonce();
@@ -223,32 +238,34 @@ fn copied_nonce_pair_fails_at_the_copiers_position() {
     let z = session.sign(&shares[0], secret).unwrap();
     assert_eq!(
         session.aggregate(&[(1, z), (3, z)]),
-        Err(Error::InvalidPartial(1))
+        Err(Error::InvalidPartial(3))
     );
 }
 
 #[test]
-fn rejects_shares_equal_up_to_sign_to_each_other_or_group_key() {
-    // All coefficients and shares in these examples are nonzero.
-    // A holder can supply the other scalar without solving any discrete log.
-    for [a, b, c] in [
-        [10, -3, 1], // f(1) = f(2) = 8
-        [1, -9, 5],  // f(1) = -3 and f(2) = 3
-        [10, -2, 1], // f(2) = f(0)
-        [5, -11, 1], // f(1) = -f(0)
-    ] {
-        let commitments = [a, b, c].map(|v: i8| {
-            let k = key(v.unsigned_abs()).verifying_key();
-            if v < 0 { k.negate() } else { k }
-        });
-        assert!(
-            matches!(
-                PublicKeyPackage::from_commitments(3, &commitments),
-                Err(Error::InvalidPoint)
-            ),
-            "{a} {b} {c}"
-        );
-    }
+fn invalid_partial_names_the_signer_not_its_list_position() {
+    // Signer 9 sits at list position 2, and 2 is another signer's identifier.
+    let (pkg, shares) = deal(&key(23), 3, 9, &mut Fixture(33)).unwrap();
+    let signers = [2, 5, 9].map(|id| &shares[id - 1]);
+    let mut rng = Fixture(34);
+    let nonces = signers.map(|s| s.commit(MSG, &mut rng).unwrap());
+    let list: Vec<_> = signers
+        .iter()
+        .zip(&nonces)
+        .map(|(s, n)| (s.identifier(), n.public_nonce()))
+        .collect();
+    let session = Session::new(&pkg, &list, MSG).unwrap();
+    let mut partials: Vec<_> = signers
+        .iter()
+        .zip(nonces)
+        .map(|(s, n)| (s.identifier(), session.sign(s, n).unwrap()))
+        .collect();
+    partials[2].1 = partials[0].1;
+    assert_eq!(
+        session.verify_partial(9, &partials[2].1),
+        Err(Error::InvalidPartial(9))
+    );
+    assert_eq!(session.aggregate(&partials), Err(Error::InvalidPartial(9)));
 }
 
 #[test]

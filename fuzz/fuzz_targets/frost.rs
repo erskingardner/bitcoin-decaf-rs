@@ -66,5 +66,8 @@ fuzz_target!(|input: &[u8]| {
         &sig.to_bytes()
     ));
     parts[slot].1 = parts[next].1;
-    assert_eq!(session.aggregate(&parts), Err(Error::InvalidPartial(slot)));
+    assert_eq!(
+        session.aggregate(&parts),
+        Err(Error::InvalidPartial(usize::from(parts[slot].0)))
+    );
 });
