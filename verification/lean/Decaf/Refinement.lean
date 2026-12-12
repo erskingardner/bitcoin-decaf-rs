@@ -209,5 +209,15 @@ theorem rust_round_trip (hp : p = 4*exponent + 3) (d a inv s : ZMod p)
   simp only [Rust.encode, rust_sqrt, mul_one]
   exact prime_round_trip hp s d _ a inv two different roots ok.1 ok.2
 
+/-- Adding the 2-torsion point (0, -1) gives the coset's other representative,
+(-x, -y) with Z and T unchanged. Both encode alike. -/
+theorem rust_encode_coset (hp : p = 4*exponent + 3) (d a inv : ZMod p) (q : Point (ZMod p)) :
+    Rust.encode evenRoot d a inv ⟨-q.x, -q.y, q.z, q.t⟩ = Rust.encode evenRoot d a inv q := by
+  simp only [Rust.encode, rust_sqrt]
+  have m : (-q.x + q.t) * (-q.x - q.t) = (q.x + q.t) * (q.x - q.t) := by ring
+  rw [m, neg_sq]
+  apply evenRoot_unique hp
+  ring
+
 end Codec
 end Decaf
