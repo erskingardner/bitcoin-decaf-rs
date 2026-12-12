@@ -96,6 +96,12 @@ fun {F : Type u_1} {I : Type u_3} [Field F] [DecidableEq I] (S : Finset I) (x : 
 inductive Decaf.Limb (lo hi : ℕ) : Type
   sha256 a50d1fd886e21db1d2524239f674083870bb7bbb8411a038dea2798416601a8b
 
+theorem Decaf.Limb.lower {lo hi : ℕ} (self : Decaf.Limb lo hi) : (↑lo : ℤ) ≤ self.val
+  sha256 79b2aebd2456f0ba618483655faa37ef9ce019f27f12ed63d6eaf06fd6436d39
+
+theorem Decaf.Limb.upper {lo hi : ℕ} (self : Decaf.Limb lo hi) : self.val ≤ (↑hi : ℤ)
+  sha256 d646c9dd579e94bc26ccb94c7b32e4e2f7d53304fcf12b4f53eb00d4b182ac0c
+
 theorem Decaf.addition.{u_1} {F : Type u_1} [Field F] (d x y u v : F) (h : Decaf.onCurve d x y) (k : Decaf.onCurve d u v) :
   have E := (x + y) * (u + v) - x * u - y * v;
   have H := y * v - x * u;
