@@ -11,7 +11,7 @@ const BATCH: &[u8] = b"BIP0340-Decaf448/batch";
 const BATCH_COEFFICIENT: &[u8] = b"BIP0340-Decaf448/batchcoef";
 
 pub(crate) fn challenge(r: &[u8; 56], pk: &VerifyingKey, msg: &[u8]) -> Scalar {
-    hash::scalar(b"BIP0340-Decaf448/challenge", &[r, &pk.bytes, msg])
+    *hash::scalar(b"BIP0340-Decaf448/challenge", &[r, &pk.bytes, msg])
 }
 
 /// A canonical Schnorr signature. Parsing validates the encoding only.
@@ -28,7 +28,8 @@ impl Signature {
             return Err(Error::InvalidSignature);
         }
         let r = VerifyingKey::from_bytes(&input[..56]).map_err(|_| Error::InvalidSignature)?;
-        let s = scalar::parse(&input[56..]).map_err(|_| Error::InvalidSignature)?;
+        let mut s = Scalar::ZERO;
+        scalar::parse(&input[56..], &mut s).map_err(|_| Error::InvalidSignature)?;
         Ok(Self { r, s })
     }
 
@@ -66,17 +67,18 @@ impl SigningKey {
     /// signatures. Prefer fresh randomness for additional side-channel protection.
     pub fn sign_with_aux(&self, msg: &[u8], aux: &[u8; 32]) -> Result<Signature, Error> {
         let pk = self.verifying_key();
-        let mut mask = Zeroizing::new(hash::hash::<56>(b"BIP0340-Decaf448/aux", &[aux]));
+        let mut mask = hash::hash::<56>(b"BIP0340-Decaf448/aux", &[aux]);
         for (m, d) in mask.iter_mut().zip(self.to_bytes().iter()) {
             *m ^= d;
         }
-        let k = scalar::nonzero(hash::scalar(
-            b"BIP0340-Decaf448/nonce",
-            &[&*mask, &pk.bytes, msg],
-        ))?;
-        let r = VerifyingKey::new(group::mul_base(&k))?;
-        let e = challenge(&r.bytes, &pk, msg);
-        Signature::checked(r, *k + e * *self.secret, &pk, msg)
+        let k = hash::scalar(b"BIP0340-Decaf448/nonce", &[&*mask, &pk.bytes, msg]);
+        scalar::nonzero(&k)?;
+        let r = VerifyingKey::new(&group::mul_base(&k))?;
+        // e, then e*d, then k + e*d, in one wiped place.
+        let mut s = Zeroizing::new(challenge(&r.bytes, &pk, msg));
+        scalar::mul_assign(&mut s, &self.secret);
+        scalar::add_assign(&mut s, &k);
+        Signature::checked(r, *s, &pk, msg)
     }
 }
 
@@ -145,7 +147,7 @@ fn combine(items: &[BatchItem<'_>], rng: &mut impl TryCryptoRng) -> Result<(Scal
             let u = if index == 0 {
                 Scalar::ONE
             } else {
-                hash::scalar(BATCH_COEFFICIENT, &[&key, &index.to_le_bytes()])
+                *hash::scalar(BATCH_COEFFICIENT, &[&key, &index.to_le_bytes()])
             };
             if u == Scalar::ZERO {
                 return Err(Error::InvalidSignature);

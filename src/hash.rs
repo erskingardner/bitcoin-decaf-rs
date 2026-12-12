@@ -1,6 +1,6 @@
 //! Tagged SHAKE256. Two 68-byte tag digests absorb exactly one rate block.
 use crate::scalar::{self, Scalar};
-use shake::{ExtendableOutput, Shake256, Update, XofReader};
+use shake::{ExtendableOutput, Shake256, Update, XofReader, digest::ExtendableOutputReset};
 use zeroize::Zeroizing;
 
 pub fn tagged(tag: &[u8]) -> Shake256 {
@@ -14,20 +14,25 @@ pub fn tagged(tag: &[u8]) -> Shake256 {
     h
 }
 
-pub fn hash<const N: usize>(tag: &[u8], parts: &[&[u8]]) -> [u8; N] {
+/// For secret input. The hasher is finished by reference and the reader is not kept:
+/// both hold a state that gives the input back, and both are wiped where they lie.
+pub fn hash<const N: usize>(tag: &[u8], parts: &[&[u8]]) -> Zeroizing<[u8; N]> {
     let mut h = tagged(tag);
     for part in parts {
         h.update(part);
     }
-    finish(h)
+    let mut out = Zeroizing::new([0; N]);
+    h.finalize_xof_reset().read(&mut *out);
+    out.clone()
 }
 
+/// For a transcript of public data: the hasher is moved.
 pub fn finish<const N: usize>(h: Shake256) -> [u8; N] {
     let mut out = [0; N];
     h.finalize_xof().read(&mut out);
     out
 }
 
-pub fn scalar(tag: &[u8], parts: &[&[u8]]) -> Scalar {
-    scalar::reduce(&Zeroizing::new(hash(tag, parts)))
+pub fn scalar(tag: &[u8], parts: &[&[u8]]) -> Zeroizing<Scalar> {
+    scalar::reduce(&hash(tag, parts))
 }

@@ -40,7 +40,7 @@ impl KeyAggContext {
             let a = if Some(key) == second {
                 Scalar::ONE
             } else {
-                hash::scalar(b"MuSig2-Decaf448/v1/coefficient", &[&list_hash, &key.bytes])
+                *hash::scalar(b"MuSig2-Decaf448/v1/coefficient", &[&list_hash, &key.bytes])
             };
             if a == Scalar::ZERO {
                 return Err(Error::ZeroScalar);
@@ -51,7 +51,7 @@ impl KeyAggContext {
         Ok(Self {
             keys: participants,
             list_hash,
-            public: VerifyingKey::new(sum)?,
+            public: VerifyingKey::new(&sum)?,
             tweak: Scalar::ZERO,
         })
     }
@@ -67,7 +67,8 @@ impl KeyAggContext {
     /// Derive it from a hash of [`Self::verifying_key`] as it is before this
     /// call and other agreed data.
     pub fn add_tweak(&mut self, input: &[u8]) -> Result<(), Error> {
-        let tweak = scalar::parse(input)?;
+        let mut tweak = Scalar::ZERO;
+        scalar::parse(input, &mut tweak)?;
         self.public = self.public.add_tweak(input)?;
         self.tweak += tweak;
         Ok(())
@@ -88,7 +89,7 @@ impl KeyAggContext {
     }
 
     fn context(&self, index: usize, msg: &[u8]) -> [u8; 64] {
-        hash::hash(
+        *hash::hash(
             b"MuSig2-Decaf448/v1/context",
             &[
                 &self.list_hash,
@@ -154,7 +155,7 @@ impl<'a> Session<'a> {
             d = d.add(&nonce.first.point);
             e = e.add(&nonce.second.point);
         }
-        let binding = hash::scalar(
+        let binding = *hash::scalar(
             b"MuSig2-Decaf448/v1/noncecoef",
             &[&d.encode(), &e.encode(), &keys.public.bytes, msg],
         );
@@ -162,7 +163,7 @@ impl<'a> Session<'a> {
         if bool::from(r.is_identity()) {
             r = group::generator();
         }
-        let r = VerifyingKey::new(r)?;
+        let r = VerifyingKey::new(&r)?;
         let challenge = schnorr::challenge(&r.bytes, &keys.public, msg);
         Ok(Self {
             keys,
