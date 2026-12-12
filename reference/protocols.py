@@ -57,17 +57,27 @@ def musig():
     pairs = []
     for i, secret in enumerate(keys):
         ctx = h(suite + "context", digest + pk + i.to_bytes(8, "little") + msg, 64)
-        pairs.append(nonce(suite, i, secret, ctx, 10 + i))
-    d, e = (sum(pair[j] for pair in pairs) for j in (0, 1))
-    b = hs(suite + "noncecoef", point(d) + point(e) + pk + msg)
-    r = point(d + b * e)
-    c = challenge(r, pk)
-    s = c * tweak
-    for i, (k1, k2, _) in enumerate(pairs):
-        z = (k1 + k2 * b + c * keys[i] * coeff[i]) % L
-        record(f"MuSig2.partial.{i}", le(z))
-        s += z
-    finish("MuSig2", r, s, pk)
+        pairs.append(nonce(suite, i, secret, ctx, 10 + i)[:2])
+
+    def respond(name, nonces):
+        d, e = (sum(pair[j] for pair in nonces) for j in (0, 1))
+        b = hs(suite + "noncecoef", point(d) + point(e) + pk + msg)
+        # Nobody can be blamed for an identity nonce yet. Continue with R = G, as BIP 327 does.
+        r = point((d + b * e) % L or 1)
+        c = challenge(r, pk)
+        s = c * tweak
+        for i, (k1, k2) in enumerate(nonces):
+            z = (k1 + k2 * b + c * keys[i] * coeff[i]) % L
+            record(f"{name}.partial.{i}", le(z))
+            s += z
+        return r, s
+
+    finish("MuSig2", *respond("MuSig2", pairs), pk)
+    # The last slot negates the sums of the others. Even its valid response yields no signature.
+    last = tuple(-sum(pair[j] for pair in pairs[:-1]) for j in (0, 1))
+    record("MuSig2.cancelled.nonce.3", point(last[0]) + point(last[1]))
+    r, s = respond("MuSig2.cancelled", pairs[:-1] + [last])
+    assert not ref["verify"](pk, msg, r + le(s % L))
 
 
 def frost():

@@ -108,23 +108,37 @@ fn rejects_wrong_key_nonce_message_slot_and_tweak() {
 }
 
 #[test]
-fn aborts_cancelling_nonces() {
-    let keys = [key(1), key(2)];
-    let ctx = KeyAggContext::new(&keys.each_ref().map(SigningKey::verifying_key)).unwrap();
-    let n = ctx
-        .commit(0, &keys[0], MSG, &mut Fixture(0))
-        .unwrap()
-        .public_nonce();
-    let mut inverse = n.to_bytes();
-    for chunk in inverse.chunks_mut(56) {
-        let k = bitcoin_decaf::VerifyingKey::from_bytes(chunk).unwrap();
-        chunk.copy_from_slice(&k.negate().to_bytes());
-    }
-    let nonces = [n, PublicNonce::from_bytes(&inverse).unwrap()];
-    assert!(matches!(
-        Session::new(&ctx, &nonces, MSG),
-        Err(Error::InvalidNonce)
-    ));
+fn cancelled_nonces_continue_with_the_generator_and_name_their_sender() {
+    let keys = [3, 3, 9, 17].map(key);
+    let mut ctx = KeyAggContext::new(&keys.each_ref().map(SigningKey::verifying_key)).unwrap();
+    ctx.add_tweak(&scalar(11)).unwrap();
+    ctx.add_tweak(&scalar(29)).unwrap();
+    let secret: Vec<_> = (0..3)
+        .map(|i| {
+            ctx.commit(i, &keys[i], MSG, &mut Fixture(10 + i as u8))
+                .unwrap()
+        })
+        .collect();
+    let mut nonces: Vec<_> = secret.iter().map(SecretNonce::public_nonce).collect();
+    // Slot 3 answers the other pairs with their negated sums.
+    nonces.push(PublicNonce::from_bytes(&vector("MuSig2.cancelled.nonce.3")).unwrap());
+    let session = Session::new(&ctx, &nonces, MSG).unwrap();
+    let mut partials: Vec<_> = secret
+        .into_iter()
+        .enumerate()
+        .map(|(i, n)| {
+            let p = session.sign(i, &keys[i], n).unwrap();
+            let expected = vector(&format!("MuSig2.cancelled.partial.{i}"));
+            assert_eq!(p.to_bytes().as_slice(), expected);
+            p
+        })
+        .collect();
+    // Slot 3 cannot answer without the other signers' secret nonces.
+    partials.push(partials[0]);
+    assert_eq!(session.aggregate(&partials), Err(Error::InvalidPartial(3)));
+    // A holder of every secret can, and still obtains no signature.
+    partials[3] = PartialSignature::from_bytes(&vector("MuSig2.cancelled.partial.3")).unwrap();
+    assert_eq!(session.aggregate(&partials), Err(Error::InvalidSignature));
 }
 
 #[test]
