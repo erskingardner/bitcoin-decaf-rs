@@ -18,7 +18,7 @@ impl PublicNonce {
     /// Decode exactly two canonical 56-byte group elements.
     pub fn from_bytes(input: &[u8]) -> Result<Self, Error> {
         if input.len() != 112 {
-            return Err(Error::InvalidNonce);
+            return Err(Error::InvalidPoint);
         }
         Ok(Self {
             first: VerifyingKey::from_bytes(&input[..56])?,
