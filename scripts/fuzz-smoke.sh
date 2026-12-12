@@ -22,6 +22,15 @@ with open("vectors/decaf448_schnorr_v1.csv") as f:
                 ("batch", [int(i) * 2, int(i) % 4, int(i), 7]),
             ):
                 (base / name / f"case-{i}").write_bytes(bytes(header) + msg)
+# Encodings above the field prime p, which no decoder may reduce. About one s in
+# four is itself the encoding of a group element.
+for s in range(1, 17):
+    (base / "wire" / f"above-p-{s}").write_bytes((2**448 - 2**224 - 1 + s).to_bytes(56, "little"))
+# Errors of +1 and -1 on every pair of positions in a batch of thirteen, which
+# cancel if the two positions share a coefficient.
+for first in range(13):
+    for second in range(first + 1, 13):
+        (base / "batch" / f"pair-{first}-{second}").write_bytes(bytes([12, 3, first, second]))
 PY
 seconds="${1:-20}"
 [[ "$seconds" =~ ^[1-9][0-9]*$ ]] || { echo "expected positive seconds" >&2; exit 2; }

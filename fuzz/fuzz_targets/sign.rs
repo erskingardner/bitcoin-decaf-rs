@@ -14,15 +14,11 @@ fuzz_target!(|input: &[u8]| {
     let msg = &input[88..];
     let aux = input[56..88].try_into().unwrap();
     let sig = key.sign_with_aux(msg, aux).unwrap();
+    assert_eq!(sig.to_bytes(), bitcoin_decaf_fuzz::sign(&secret, aux, msg));
     let public = VerifyingKey::from_bytes(&key.verifying_key().to_bytes()).unwrap();
     public
         .verify(msg, &Signature::from_bytes(&sig.to_bytes()).unwrap())
         .unwrap();
-    assert!(bitcoin_decaf_fuzz::verify(
-        &public.to_bytes(),
-        msg,
-        &sig.to_bytes()
-    ));
     assert!(public.negate().verify(msg, &sig).is_err());
     let doubled = key.add_tweak(&secret).unwrap();
     assert_eq!(
