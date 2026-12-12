@@ -1,0 +1,39 @@
+[package]
+name = "bitcoin-decaf"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.87"
+description = "Schnorr, MuSig2 and FROST over the Decaf448 prime-order group"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/erskingardner/bitcoin-decaf-rs"
+categories = ["cryptography", "no-std"]
+keywords = ["decaf448", "schnorr", "musig2", "frost"]
+exclude = ["/.github", "/fuzz", "/ctgrind", "/scripts", "/verification"]
+publish = false
+
+[features]
+default = ["musig2", "frost"]
+musig2 = []
+frost = []
+
+[dependencies]
+crypto-bigint = { version = "0.7.12", default-features = false, features = ["zeroize"] }
+fiat-crypto = { version = "0.3.0", default-features = false }
+rand_core = { version = "0.10.1", default-features = false }
+shake = { version = "0.1.0", default-features = false, features = ["zeroize"] }
+subtle = { version = "2.6.1", default-features = false }
+zeroize = { version = "1.9.2", default-features = false }
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "deny"
+
+[profile.test]
+opt-level = 2
+
+[dev-dependencies]
+getrandom = { version = "0.4.4", features = ["sys_rng"] }
+
+[[example]]
+name = "cooperative"
+required-features = ["musig2", "frost"]

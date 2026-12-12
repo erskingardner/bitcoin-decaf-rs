@@ -1,0 +1,178 @@
+//! MuSig2 transcript, round binding, and negative tests.
+#![cfg(feature = "musig2")]
+mod common;
+use bitcoin_decaf::{
+    Error, PartialSignature, PublicNonce, SecretNonce, SigningKey,
+    musig2::{KeyAggContext, Session},
+};
+use common::*;
+
+#[test]
+fn python_transcript_with_duplicates_and_tweaks() {
+    let keys = [3, 3, 9, 17].map(key);
+    let public = keys.each_ref().map(SigningKey::verifying_key);
+    let mut ctx = KeyAggContext::new(&public).unwrap();
+    assert_eq!(
+        ctx.verifying_key().to_bytes().as_slice(),
+        vector("MuSig2.untweaked")
+    );
+    ctx.add_tweak(&scalar(11)).unwrap();
+    ctx.add_tweak(&scalar(29)).unwrap();
+    let pk = ctx.verifying_key();
+    assert_eq!(pk.to_bytes().as_slice(), vector("MuSig2.key"));
+    assert_eq!(ctx.add_tweak(&order()), Err(Error::InvalidScalar));
+    assert_eq!(ctx.verifying_key(), pk);
+    let secret: Vec<_> = keys
+        .iter()
+        .enumerate()
+        .map(|(i, k)| ctx.commit(i, k, MSG, &mut Fixture(10 + i as u8)).unwrap())
+        .collect();
+    let nonces: Vec<_> = secret
+        .iter()
+        .enumerate()
+        .map(|(i, n)| {
+            let wire = n.public_nonce().to_bytes();
+            assert_eq!(wire.as_slice(), vector(&format!("MuSig2.nonce.{i}")));
+            PublicNonce::from_bytes(&wire).unwrap()
+        })
+        .collect();
+    let session = Session::new(&ctx, &nonces, MSG).unwrap();
+    let mut partials: Vec<_> = secret
+        .into_iter()
+        .enumerate()
+        .map(|(i, n)| {
+            let p = session.sign(i, &keys[i], n).unwrap();
+            let wire = p.to_bytes();
+            assert_eq!(wire.as_slice(), vector(&format!("MuSig2.partial.{i}")));
+            session.verify_partial(i, &p).unwrap();
+            PartialSignature::from_bytes(&wire).unwrap()
+        })
+        .collect();
+    let sig = session.aggregate(&partials).unwrap();
+    assert_eq!(sig.to_bytes().as_slice(), vector("MuSig2.signature"));
+    pk.verify(MSG, &sig).unwrap();
+    assert!(pk.verify(b"changed", &sig).is_err());
+    assert_eq!(session.aggregate(&partials[1..]), Err(Error::InvalidCount));
+    assert_eq!(
+        session.verify_partial(4, &partials[0]),
+        Err(Error::InvalidParticipant)
+    );
+    partials.swap(0, 1);
+    assert_eq!(session.aggregate(&partials), Err(Error::InvalidPartial(0)));
+}
+
+#[test]
+fn rejects_wrong_key_nonce_message_slot_and_tweak() {
+    let keys = [key(1), key(2)];
+    let public = keys.each_ref().map(SigningKey::verifying_key);
+    assert!(KeyAggContext::new(&[]).is_err());
+    let ctx = KeyAggContext::new(&public).unwrap();
+    let swapped = KeyAggContext::new(&[public[1], public[0]]).unwrap();
+    assert_ne!(ctx.verifying_key(), swapped.verifying_key());
+    let mut rng = Fixture(7);
+    assert!(matches!(
+        ctx.commit(0, &keys[1], MSG, &mut rng),
+        Err(Error::KeyMismatch)
+    ));
+    assert!(matches!(
+        ctx.commit(2, &keys[0], MSG, &mut rng),
+        Err(Error::InvalidParticipant)
+    ));
+    assert!(matches!(
+        ctx.commit(0, &keys[0], MSG, &mut Failed),
+        Err(Error::Randomness)
+    ));
+    for mode in 0..5 {
+        let mut changed = ctx.clone();
+        let a = ctx.commit(0, &keys[0], MSG, &mut rng).unwrap();
+        let b = ctx.commit(1, &keys[1], MSG, &mut rng).unwrap();
+        let mut public = [a.public_nonce(), b.public_nonce()];
+        if mode == 0 {
+            public.swap(0, 1);
+        }
+        if mode == 1 {
+            changed.add_tweak(&scalar(3)).unwrap();
+        }
+        let msg = if mode == 2 { b"altered" } else { MSG };
+        assert!(Session::new(&ctx, &public[..1], MSG).is_err());
+        let session = Session::new(&changed, &public, msg).unwrap();
+        let index = if mode == 3 { 1 } else { 0 };
+        let key = if mode == 4 { &keys[1] } else { &keys[index] };
+        let error = if mode == 4 {
+            Error::KeyMismatch
+        } else {
+            Error::InvalidNonce
+        };
+        assert_eq!(session.sign(index, key, a), Err(error));
+    }
+}
+
+#[test]
+fn aborts_cancelling_nonces() {
+    let keys = [key(1), key(2)];
+    let ctx = KeyAggContext::new(&keys.each_ref().map(SigningKey::verifying_key)).unwrap();
+    let n = ctx
+        .commit(0, &keys[0], MSG, &mut Fixture(0))
+        .unwrap()
+        .public_nonce();
+    let mut inverse = n.to_bytes();
+    for chunk in inverse.chunks_mut(56) {
+        let k = bitcoin_decaf::VerifyingKey::from_bytes(chunk).unwrap();
+        chunk.copy_from_slice(&k.negate().to_bytes());
+    }
+    let nonces = [n, PublicNonce::from_bytes(&inverse).unwrap()];
+    assert!(matches!(
+        Session::new(&ctx, &nonces, MSG),
+        Err(Error::InvalidNonce)
+    ));
+}
+
+#[test]
+fn arbitrary_group_sizes() {
+    let mut rng = Fixture(1);
+    for size in 1..=8 {
+        let keys: Vec<_> = (1..=size).map(key).collect();
+        let ctx = KeyAggContext::new(
+            &keys
+                .iter()
+                .map(SigningKey::verifying_key)
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
+        let ns: Vec<_> = keys
+            .iter()
+            .enumerate()
+            .map(|(i, k)| ctx.commit(i, k, b"", &mut rng).unwrap())
+            .collect();
+        let public: Vec<_> = ns.iter().map(SecretNonce::public_nonce).collect();
+        let session = Session::new(&ctx, &public, b"").unwrap();
+        let parts: Vec<_> = ns
+            .into_iter()
+            .enumerate()
+            .map(|(i, n)| session.sign(i, &keys[i], n).unwrap())
+            .collect();
+        ctx.verifying_key()
+            .verify(b"", &session.aggregate(&parts).unwrap())
+            .unwrap();
+    }
+}
+
+#[test]
+fn repeated_key_slots_cannot_replay_one_commitment() {
+    let signer = key(3);
+    let ctx = KeyAggContext::new(&[signer.verifying_key(); 2]).unwrap();
+    let first = ctx.commit(0, &signer, MSG, &mut Fixture(71)).unwrap();
+    let second = ctx.commit(1, &signer, MSG, &mut Fixture(71)).unwrap();
+    assert_eq!(format!("{first:?}"), "SecretNonce([REDACTED])");
+    let a = first.public_nonce();
+    let b = second.public_nonce();
+    assert_ne!(a, b);
+    let swapped = [b, a];
+    let session = Session::new(&ctx, &swapped, MSG).unwrap();
+    assert_eq!(session.sign(1, &signer, first), Err(Error::InvalidNonce));
+    let repeated = [b, b];
+    assert!(matches!(
+        Session::new(&ctx, &repeated, MSG),
+        Err(Error::InvalidNonce)
+    ));
+}

@@ -1,0 +1,44 @@
+name: Extended fuzzing
+on:
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: Seconds for each of the five targets (1–7200)
+        required: true
+        default: "1800"
+        type: string
+permissions:
+  contents: read
+
+jobs:
+  fuzz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 140
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [wire, sign, musig2, frost, batch]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run one seeded target
+        env:
+          DURATION: ${{ inputs.seconds }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          [[ "$DURATION" =~ ^[1-9][0-9]{0,3}$ && "$DURATION" -le 7200 ]]
+          rustup toolchain install nightly --profile minimal
+          cargo +nightly install --locked cargo-fuzz --version 0.13.1
+          scripts/fuzz-smoke.sh "$DURATION" "$TARGET"
+          git diff --exit-code -- fuzz/Cargo.lock
+      - name: Print failing inputs for local replay
+        if: failure()
+        run: |
+          for f in fuzz/artifacts/*/*; do
+            if test -f "$f"; then
+              echo "$f"
+              base64 -w0 "$f"
+              echo
+            fi
+          done

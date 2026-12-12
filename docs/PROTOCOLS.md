@@ -1,0 +1,73 @@
+# Decaf448 signature drafts
+
+This document defines the byte strings implemented here. The underlying group follows [RFC 9496 §5](https://www.rfc-editor.org/rfc/rfc9496.html#section-5). The protocols are experimental. The ordinary verifier checks one Schnorr equation regardless of how signers produced a signature.
+
+## Encoding and hashes
+
+- `l = 2^446 - 13818066809895115352007386748515426880336692474882178609894547503885`. All scalar calculations are modulo `l`. A wire scalar is exactly 56 little-endian bytes with integer value below `l`. Secret keys and shares must be nonzero. Random keys and dealer coefficients use 112 random bytes reduced modulo `l`, failing on zero.
+- `G` is the canonical generator, encoded as 28 bytes of `66` followed by 28 bytes of `33` in hex. Each point in a transcript means its canonical 56-byte encoding. RFC decoding rejects noncanonical, negative and nonsquare encodings. Public keys, public polynomial coefficients, individual nonce points and signature points must also be non-identity.
+- `||` denotes concatenation. `LE2` and `LE8` denote unsigned little-endian integers of the specified byte length. `S(x)` encodes a scalar. Messages `m` are arbitrary byte strings, including empty. Tags are literal ASCII without terminators.
+- `T = SHAKE256(tag, 68)`. Define `H(tag, x, n) = SHAKE256(T || T || x, n)`, with lengths in bytes. `D(tag, x)` requests 64 bytes. `F(tag, x)` reads 112 bytes as a little-endian integer and reduces modulo `l`. Each section gives the prefix to prepend to its local tags.
+- Key tweaks accept canonical scalars. Addition maps `P` to `P + tG`, multiplication maps it to `tP`. Reject identity outputs. There is no parity normalization. An unweighted sum of keys is unsuitable for adversarial multisignatures.
+
+## Single Schnorr and batch verification
+
+This preserves the [original Schnorr draft](https://github.com/erskingardner/big-bitcoin-curves/blob/beab0fc20249a63b8bf7f64c319be473398363e0e6fcfe2656d373f645533073/docs/DECAF448_SCHNORR.md), inspired by [BIP 340](https://bips.dev/340/). All tags here start with `BIP0340-Decaf448/`.
+
+For secret `d`, use `P = dG`. Draw a fresh 32-byte auxiliary input `a` or provide it explicitly. An all-zero auxiliary input gives deterministic signatures.
+
+```text
+t = S(d) XOR H("aux", a, 56)
+k = F("nonce", t || P || m)
+R = kG
+c = F("challenge", R || P || m)
+s = k + c*d
+signature = R || S(s)
+```
+
+Fail on zero `k`. Verify before release. Verification requires exactly 112 bytes, valid non-identity `P` and `R`, canonical `s`, and `sG = R + cP`. Call the challenge function above `challenge(R, P, m)` throughout.
+
+For a nonempty ordered batch, draw a fresh 32-byte seed after the inputs are fixed. Index from zero. Concatenate `P_i || signature_i || LE8(len(m_i)) || m_i` for each entry, in order, as `B`. Compute `K = D("batch", seed || B)`. Set `u_0 = 1` and `u_i = F("batch", K || LE8(i))` for later entries. Reject any zero coefficient. Accept if `(sum u_i*s_i)G = sum (u_i*R_i + u_i*c_i*P_i)`. This randomized test can accept an invalid batch with nonzero probability. Use individual verification for deterministic decisions.
+
+## Common multiparty rules
+
+Each participant independently validates the parameters, key setup, message and signing group. Generate a fresh 64-byte random string `w` **for every attempt**. Each suite defines its own tag prefix and 64-byte context `C`. Given the local secret scalar `x`, derive
+
+```text
+d = F("nonce", w || S(x) || C || 00)
+e = F("nonce", w || S(x) || C || 01)
+D_i = dG
+E_i = eG
+```
+
+The suffixes are single hex bytes. Reject zero nonces. Send `D_i || E_i` in round one, retaining `d,e,C` in one-use state. A signer must match its key, context and both commitments against its own slot before releasing a response. Round two consumes that state, including on error. Reusing the same random input in the same context repeats the nonce pair. The API cannot detect RNG rollback.
+
+Before round two, reject any repeated 112-byte public nonce pair in the session, including pairs in distinct slots for the same key. This check is local to one list. It cannot detect reuse across attempts or protect against rollback.
+
+Each round-two message is a canonical 56-byte scalar `S(z_i)`. A signer checks its own response. The aggregator verifies every response against its expected slot and verifies the final signature. Abort on identity aggregate `R`. Restart with fresh randomness if any step fails. Transport authenticates the protocol version, group, session, senders and message. Slot and participant identifiers travel outside the nonce and partial-signature encodings.
+
+## MuSig2
+
+Tag prefix `MuSig2-Decaf448/v1/`. The key weights and two-nonce equations follow [BIP 327](https://bips.dev/327/). This suite uses full points, SHAKE256, a mandatory message and aggregate key at nonce generation, and the complete ordered list of commitments in round two. It aborts on identity effective aggregate nonce. It omits parity logic and the optional deterministic last-signer procedure.
+
+1. For a nonempty ordered key list, set `L = D("list", P_0 || ... || P_(n-1))`. The first key distinct from `P_0`, if any, gets coefficient one wherever it occurs. Every other coefficient is `a_i = F("coefficient", L || P_i)`. Reject zero coefficients. Repeated keys retain separate zero-based slots.
+2. Set `Q = sum a_i*P_i`. Add each agreed tweak `t_j*G` in sequence. Reject identity before or after each tweak. Keep `t = sum t_j`.
+3. Slot `i` uses `x_i` with `P_i = x_i*G` and `C = D("context", L || Q || LE8(i) || m)`.
+4. Sum the first and second nonce components separately to form `U` and `V`. An intermediate identity is encoded as 56 zeros. Compute `b = F("noncecoef", U || V || Q || m)`, `R = U + bV` and `c = challenge(R, Q, m)`.
+5. Sign with `z_i = d_i + b*e_i + c*a_i*x_i`. Verify `z_i*G = D_i + b*E_i + c*a_i*P_i`.
+6. Return `R || S(sum z_i + c*t)`. The tweak correction is still necessary when there is no parity bookkeeping.
+
+## FROST
+
+Tag prefix `FROST-Decaf448/v1/`. The protocol follows [RFC 9591 §§4–5](https://www.rfc-editor.org/rfc/rfc9591.html#section-4) with a custom group, tags, nonce generation and Schnorr-compatible challenge. It is distinct from the RFC's Ed448 ciphersuite.
+
+1. Choose `2 <= t <= n <= 65535` and participant identifiers `1..=n`. The trusted dealer uses a degree `t-1` polynomial `f` with constant term the group secret and independent random nonzero higher coefficients. Commit to each coefficient as `A_j = f_j*G`. Distribute `x_i = f(i)` privately, rejecting zero shares. Authenticate `LE2(n) || A_0 || ... || A_(t-1)` to everyone. Its digest under `D("package", ...)` is `K`. The number of coefficients defines `t`. The group key is `Q = A_0`.
+2. On package import, evaluate `Y_i = sum i^j*A_j` for every registered identifier, including non-signers. Reject identity shares and any pair among `Q, Y_1, ..., Y_n` equal up to sign. Each signer checks `x_i*G = Y_i` on share import. Its nonce context is `C = D("context", K || LE2(i) || m)`.
+3. Accept at least `t` and at most `n` commitments in strictly increasing identifier order. Let `B` concatenate `S(i) || D_i || E_i` in that order. Compute `M = D("message", m)`, `J = D("commitments", B)` and `rho_i = F("binding", Q || M || J || S(i))`.
+4. Set `R = sum (D_i + rho_i*E_i)`, `c = challenge(R, Q, m)`. Over the actual signing subset compute `lambda_i = product (j / (j-i))` for all other identifiers `j`.
+5. Sign with `z_i = d_i + rho_i*e_i + c*lambda_i*x_i`. Verify `z_i*G = D_i + rho_i*E_i + c*lambda_i*Y_i`.
+6. Require the exact ordered identifier list again with the responses. Return `R || S(sum z_i)`. A participant dropping out changes the subset and requires a new attempt.
+
+## Key agreement
+
+Use a separate key pair per role. For local secret `x`, public key `P` and validated peer key `Q`, compute `Z = xQ` and reject identity. Output `D("ECDH-Decaf448/v1", Z || min(P,Q) || max(P,Q))` with lexicographic byte ordering and the entire literal tag shown. Authenticate peers and apply a protocol-specific KDF to bind roles, transcript and purpose.

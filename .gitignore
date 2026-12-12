@@ -1,0 +1,10 @@
+/target
+/fuzz/target
+/fuzz/artifacts
+/fuzz/corpus
+__pycache__/
+.DS_Store
+
+/ctgrind/target
+
+/verification/lean/.lake/

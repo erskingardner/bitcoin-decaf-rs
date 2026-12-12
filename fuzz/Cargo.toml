@@ -1,0 +1,51 @@
+[package]
+name = "bitcoin-decaf-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+
+[dependencies]
+bitcoin-decaf = { path = ".." }
+libfuzzer-sys = "0.4.13"
+
+ed448-goldilocks = { version = "=0.14.0-pre.15", default-features = false, features = ["signing"] }
+
+[[bin]]
+name = "wire"
+path = "fuzz_targets/wire.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sign"
+path = "fuzz_targets/sign.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "musig2"
+path = "fuzz_targets/musig2.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "frost"
+path = "fuzz_targets/frost.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "batch"
+path = "fuzz_targets/batch.rs"
+test = false
+doc = false
+bench = false

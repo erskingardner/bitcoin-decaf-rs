@@ -1,0 +1,97 @@
+name: CI
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        toolchain: ["1.87.0", stable]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "${{ matrix.toolchain }}" --profile minimal
+      - name: Test every feature combination
+        env:
+          RUSTUP_TOOLCHAIN: ${{ matrix.toolchain }}
+        run: |
+          cargo test --locked --no-default-features
+          cargo test --locked --no-default-features --features musig2
+          cargo test --locked --no-default-features --features frost
+          cargo test --locked --release --all-features
+          cargo run --locked --release --example cooperative
+
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
+      - name: Formatting, lints and API documentation
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: |
+          for manifest in Cargo.toml ctgrind/Cargo.toml fuzz/Cargo.toml; do
+            cargo +stable fmt --manifest-path "$manifest" -- --check
+            cargo +stable clippy --locked --manifest-path "$manifest" --all-targets -- -D warnings
+          done
+          cargo +stable doc --locked --no-deps --all-features
+          cargo +stable package --locked
+      - name: Reference arithmetic and transcripts
+        run: |
+          python3 -I reference/decaf448_schnorr.py
+          python3 -I reference/protocols.py
+          python3 -I reference/table.py
+          python3 -I scripts/check-locks.py
+          cargo +stable test --locked --manifest-path fuzz/Cargo.toml --release --test differential
+      - name: Secret-dependent control flow and memory addresses
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends valgrind
+          RUSTUP_TOOLCHAIN=stable scripts/ctgrind.sh
+
+  portable:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Bare metal and WebAssembly
+        env:
+          CARGO_TARGET_WASM32_WASIP1_RUNNER: node scripts/wasi.mjs
+        run: |
+          rustup toolchain install stable --profile minimal --target aarch64-unknown-none,thumbv7em-none-eabihf,wasm32-unknown-unknown,wasm32-wasip1
+          cargo +stable check --locked --no-default-features --target aarch64-unknown-none --target thumbv7em-none-eabihf --target wasm32-unknown-unknown
+          cargo +stable test --locked --target wasm32-wasip1 --release --lib --tests -- --test-threads=1
+
+  fuzz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          rustup toolchain install nightly --profile minimal
+          cargo +nightly install --locked cargo-fuzz --version 0.13.1
+          scripts/fuzz-smoke.sh 20
+          git diff --exit-code -- fuzz/Cargo.lock
+
+  advisories:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          cargo +stable install --locked cargo-audit --version 0.22.2
+          cargo +stable audit
+          cargo +stable audit --file fuzz/Cargo.lock
+          cargo +stable audit --file ctgrind/Cargo.lock

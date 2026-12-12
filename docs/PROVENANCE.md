@@ -1,0 +1,76 @@
+# Provenance and reproducibility
+
+## Sources
+
+The extraction is based on [erskingardner/big-bitcoin-curves at beab0fc20249a63b8bf7f64c319be473398363e0e6fcfe2656d373f645533073](https://github.com/erskingardner/big-bitcoin-curves/tree/beab0fc20249a63b8bf7f64c319be473398363e0e6fcfe2656d373f645533073). Both source manifests declare Apache-2.0 OR MIT. This repository keeps that choice.
+
+| Upstream | Here |
+| --- | --- |
+| `compare/src/decaf448/field.rs` and `point.rs` | Adapted field, Edwards formulas, Decaf448 codecs and RFC 9496 B.1/B.2 tests in `src/`. Added the 32-bit field and secret cleanup. |
+| `compare/src/decaf448/group.rs` | The fixed-base layout and width-five verification strategy informed `src/group.rs` and `src/recoding.rs`. Fourteen rows suffice because a reduced scalar has at most 446 bits. The new implementation has no benchmark backend trait or runtime table initialization. |
+| `docs/DECAF448_SCHNORR.md` and `compare/src/decaf448/mod.rs` | The same tags, auxiliary mask, key encoding and signature equation. Signing now reports errors and checks each signature. Batch verification requires fresh randomness, rejects empty batches and zero coefficients, and uses bounded scratch space. |
+| `compare/reference/decaf448_schnorr.py` | Preserved affine Python reference with local path comments updated. |
+| `compare/vectors/decaf448_schnorr_v1.csv` | Unchanged. SHA-256 `fd3c5193d090ee529b984c1f4d7a84451e380169fd100b25ac6e36c1e732c7d0`. |
+| `src/musig2_ops.rs` | Reference for ordered key lists, context binding and consumable nonces. The Decaf448 transcript and implementation are new. |
+| `ctgrind/src/main.rs` | Adapted Valgrind client requests and taint helpers for a separate, test-only executable. |
+
+The FROST adaptation, group-specific agreement hash and [multiparty transcript vectors](../vectors/protocols_v1.txt) are new. See the [complete protocol definitions](PROTOCOLS.md) for constants and related standards. The crate implements a selection of [libsecp256k1 capabilities](https://github.com/bitcoin-core/secp256k1/tree/813a75ea98aa5fde3956951114bdab0000e7d66d) through Rust types.
+
+## Validation
+
+Run commands from the repository root with Python 3.11 or newer. The reference scripts check tracked files by default. Pass `--write` to an individual reference script only to deliberately regenerate a fixture, then inspect its diff.
+
+```sh
+python3 -I reference/table.py
+python3 -I reference/decaf448_schnorr.py
+python3 -I reference/protocols.py
+python3 -I scripts/check-locks.py
+cargo test --locked --release --all-features
+cargo test --locked --release --manifest-path fuzz/Cargo.toml --test differential
+cargo run --locked --release --example cooperative
+```
+
+- The table script derives all affine entries by repeated addition of the RFC generator. Rust checks the compiled table against its own repeated additions. Unit tests compare fixed-base, arbitrary-base and public multiplication at edge cases and deterministic scalar samples.
+- The affine reference checks the original signatures. The additional Python generator computes group keys and bound nonces from known discrete logs, checks final signatures with the affine verifier and records intermediate values. The code paths differ, but both implementations share a draft. Agreement cannot rule out a shared specification error.
+- The isolated differential test compares wide scalar reduction, point multiplication, tweaking and decoding against RustCrypto `ed448-goldilocks` over 256 reproducible cases. The isolated verifier separately reconstructs the challenge and checks the compressed group equation for all 21 Schnorr vectors. The two implementations share SHAKE and some lower-level dependencies. It does not validate the new protocol design.
+- The integration suite exercises malformed inputs, every bit flip of one signature, cancelling errors in a batch, RNG failures, swapped sessions, incorrect participants, changed shares and every subset for thresholds two through five with five participants. Compile-fail examples exercise one-use nonce ownership.
+- [Machine-checked properties and mutation controls](../verification/README.md) complement these comparisons.
+- The root lockfile excludes the differential oracle, fuzzer and Valgrind harness. Check all three lockfiles when changing dependencies. Consumers resolving their own dependency versions should repeat the checks.
+
+## Portability and instrumentation
+
+```sh
+rustup target add wasm32-wasip1 thumbv7em-none-eabihf aarch64-unknown-none wasm32-unknown-unknown
+CARGO_TARGET_WASM32_WASIP1_RUNNER="node scripts/wasi.mjs" \
+  cargo test --locked --release --target wasm32-wasip1 --lib --tests -- --test-threads=1
+cargo check --locked --no-default-features --target thumbv7em-none-eabihf \
+  --target aarch64-unknown-none --target wasm32-unknown-unknown
+scripts/ctgrind.sh
+scripts/fuzz-smoke.sh 60
+```
+
+The WASI runner uses Node with WASI preview 1. The bare-metal checks only compile. The fuzzer uses nightly Rust and cargo-fuzz. Its first argument specifies seconds per target. Optional remaining arguments select individual targets. Seeds come from the original CSV and small session headers.
+
+| Target | Checked behavior |
+| --- | --- |
+| `wire` | Round-trip accepted wire encodings and compare Schnorr verification decisions with the RustCrypto-based verifier. |
+| `sign` | Sign arbitrary messages, verify with both implementations and check the doubled key. |
+| `musig2` | Exercise duplicate keys, additive tweaks, repeated nonce rejection, altered partials and independent final verification. |
+| `frost` | Vary the threshold, subset and roster. Check wrong shares, repeated identifiers, bad partials and independent final verification. |
+| `batch` | Compare randomized batches of up to thirteen entries with individual verification across multiple four-item passes. |
+
+The fuzz RNG is deterministic for reproducibility. The protocol targets use small groups and deliberately exercise valid sessions before mutations. They cannot establish bounds on failure probability. Save failures from `fuzz/artifacts/<target>/` and replay with `cargo +nightly fuzz run <target> <file>`. The manual workflow prints failing inputs in base64. Reduce confirmed failures to deterministic regression tests before changing the implementation.
+
+The Valgrind harness runs on Linux x86-64 or AArch64. It compiles the library's arithmetic source files into a separate optimized binary, marks inputs undefined, checks output equivalence, and counts new Memcheck reports. **The positive control intentionally produces reports.** A silent control or added errors in any arithmetic check fail the harness. It exercises wide reduction, fixed and arbitrary base multiplication, nonce hashing and response arithmetic on three input classes. This evidence is limited to the tested build and paths. It cannot measure instruction latency, physical leakage or end-to-end signing behavior.
+
+## Local timing diagnostic
+
+Use an idle machine with a stable CPU configuration. Record the processor, OS, compiler, flags and sample count. Keep the output of each run, including failures.
+
+```sh
+cargo +stable run --locked --release --manifest-path ctgrind/Cargo.toml --bin timing -- 20000
+```
+
+The [timing program](../ctgrind/src/bin/timing.rs) compares scalar one with fresh synthetic scalars using the public key derivation and multiplicative tweak APIs. It times both inputs in randomized order within each pair after 128 warm-up pairs. Inputs are generated deterministically outside the measured interval. It reports a paired t statistic on elapsed-time differences, both raw and symmetrically clipped at the 99th percentile of absolute differences. An intentionally extra derivation in the random class must be detected. Either tested operation reaching an absolute t of 4.5 in either statistic triggers investigation.
+
+This is an exploratory signal on the measured binaries and input classes. A threshold crossing may reflect host noise or a real timing difference. A quiet result cannot exclude other leakage, particularly operand-dependent instructions, other input distributions, different CPUs or compiler changes. This test is intentionally opt-in.

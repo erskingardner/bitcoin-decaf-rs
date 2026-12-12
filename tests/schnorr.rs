@@ -1,0 +1,212 @@
+//! Wire compatibility, batch checks, key arithmetic and agreement.
+mod common;
+use bitcoin_decaf::{BatchItem, Error, Signature, SigningKey, VerifyingKey, verify_batch};
+use common::*;
+
+#[test]
+fn original_vectors() {
+    let mut count = 0;
+    for line in include_str!("../vectors/decaf448_schnorr_v1.csv")
+        .lines()
+        .skip(1)
+    {
+        let f: Vec<_> = line.split(',').collect();
+        let (sk, pk, aux, msg, sig) = (hex(f[1]), hex(f[2]), hex(f[3]), hex(f[4]), hex(f[5]));
+        if !sk.is_empty() {
+            let key = SigningKey::from_bytes(&sk).unwrap();
+            assert_eq!(key.verifying_key().to_bytes().as_slice(), pk);
+            if f[0] == "2" {
+                assert_eq!(
+                    key.sign(&msg, &mut Fixture(32))
+                        .unwrap()
+                        .to_bytes()
+                        .as_slice(),
+                    sig
+                );
+            }
+            assert_eq!(
+                key.sign_with_aux(&msg, &aux.try_into().unwrap())
+                    .unwrap()
+                    .to_bytes()
+                    .as_slice(),
+                sig
+            );
+        }
+        let result = VerifyingKey::from_bytes(&pk)
+            .and_then(|k| k.verify(&msg, &Signature::from_bytes(&sig)?));
+        assert_eq!(result.is_ok(), f[6] == "TRUE", "case {}: {}", f[0], f[7]);
+        count += 1;
+    }
+    assert_eq!(count, 21);
+}
+
+#[test]
+fn verify_batches_across_strauss_boundaries() {
+    let mut rng = Fixture(37);
+    let keys: Vec<_> = (1..=11).map(key).collect();
+    let messages: Vec<_> = (1..=11).map(|i| vec![i as u8; i * 37]).collect();
+    let public: Vec<_> = keys.iter().map(SigningKey::verifying_key).collect();
+    let signatures: Vec<_> = keys
+        .iter()
+        .zip(&messages)
+        .map(|(k, m)| k.sign(m, &mut rng).unwrap())
+        .collect();
+    let mut items: Vec<_> = (0..11)
+        .map(|i| BatchItem {
+            key: &public[i],
+            message: &messages[i],
+            signature: &signatures[i],
+        })
+        .collect();
+    assert_eq!(verify_batch(&[], &mut rng), Err(Error::InvalidCount));
+    assert_eq!(verify_batch(&items, &mut Failed), Err(Error::Randomness));
+    for n in 1..=items.len() {
+        verify_batch(&items[..n], &mut rng).unwrap();
+        items[n - 1].message = b"wrong";
+        assert_eq!(verify_batch(&items, &mut rng), Err(Error::InvalidSignature));
+        items[n - 1].message = &messages[n - 1];
+    }
+}
+
+#[test]
+fn keys_tweaks_and_agreement() {
+    assert_eq!(VerifyingKey::combine(&[]), Err(Error::InvalidCount));
+    let mut rng = Fixture(19);
+    for i in 1..=16 {
+        let a = SigningKey::generate(&mut rng).unwrap();
+        let b = key(i);
+        let x = a.verifying_key();
+        let y = b.verifying_key();
+        assert_eq!(a.add_tweak(&scalar(0)).unwrap().verifying_key(), x);
+        assert_eq!(x.add_tweak(&scalar(0)), Ok(x));
+        assert_eq!(a.negate().verifying_key(), x.negate());
+        assert_eq!(
+            a.add_tweak(&scalar(i)).unwrap().verifying_key(),
+            x.add_tweak(&scalar(i)).unwrap()
+        );
+        assert_eq!(
+            a.mul_tweak(&scalar(i)).unwrap().verifying_key(),
+            x.mul_tweak(&scalar(i)).unwrap()
+        );
+        assert_eq!(
+            VerifyingKey::combine(&[x, y]).unwrap(),
+            x.add_tweak(&scalar(i)).unwrap()
+        );
+        assert_eq!(
+            VerifyingKey::combine(&[x, x.negate()]),
+            Err(Error::InvalidPoint)
+        );
+        assert!(a.add_tweak(&*a.negate().to_bytes()).is_err());
+        assert!(x.add_tweak(&*a.negate().to_bytes()).is_err());
+        assert!(a.mul_tweak(&scalar(0)).is_err());
+        assert!(x.mul_tweak(&scalar(0)).is_err());
+        assert_eq!(*a.ecdh(&y).unwrap(), *b.ecdh(&x).unwrap());
+        assert_ne!(*a.ecdh(&y).unwrap(), *a.ecdh(&y.negate()).unwrap());
+        assert_eq!(
+            SigningKey::from_bytes(&*a.to_bytes())
+                .unwrap()
+                .verifying_key(),
+            x
+        );
+    }
+    assert!(matches!(
+        SigningKey::generate(&mut Failed),
+        Err(Error::Randomness)
+    ));
+    assert_eq!(key(1).sign(b"test", &mut Failed), Err(Error::Randomness));
+    assert_eq!(format!("{:?}", key(1)), "SigningKey([REDACTED])");
+}
+
+#[test]
+fn python_arithmetic() {
+    for i in 0..6 {
+        let v = vector(&format!("key.{i}"));
+        let sk = SigningKey::from_bytes(&v[..56]).unwrap();
+        assert_eq!(sk.verifying_key().to_bytes().as_slice(), &v[56..]);
+    }
+    for i in 0..8 {
+        let expected = vector(&format!("random.{i}"));
+        let sk = SigningKey::generate(&mut Fixture(i * 19)).unwrap();
+        assert_eq!(sk.to_bytes().as_slice(), &expected[..56]);
+        assert_eq!(sk.verifying_key().to_bytes().as_slice(), &expected[56..]);
+    }
+    let a = SigningKey::from_bytes(&vector("ecdh.a")).unwrap();
+    let b = SigningKey::from_bytes(&vector("ecdh.b")).unwrap();
+    assert_eq!(
+        a.ecdh(&b.verifying_key()).unwrap().as_slice(),
+        vector("ecdh")
+    );
+}
+
+#[test]
+fn strict_wire_boundaries_and_signature_mutations() {
+    let sk = key(1);
+    let pk = sk.verifying_key();
+    let sig = sk.sign_with_aux(MSG, &[0; 32]).unwrap();
+    let mut bytes = sig.to_bytes();
+    for n in 0..=113 {
+        let mut v = bytes.to_vec();
+        v.resize(n, 0);
+        if n != 112 {
+            assert!(Signature::from_bytes(&v).is_err());
+        }
+        if n != 56 {
+            assert!(SigningKey::from_bytes(&v).is_err());
+            assert!(VerifyingKey::from_bytes(&v).is_err());
+        }
+    }
+    for invalid in [order(), [0xff; 56]] {
+        assert!(SigningKey::from_bytes(&invalid).is_err());
+        assert!(pk.add_tweak(&invalid).is_err());
+        assert!(sk.mul_tweak(&invalid).is_err());
+        bytes[56..].copy_from_slice(&invalid);
+        assert!(Signature::from_bytes(&bytes).is_err());
+    }
+    assert!(SigningKey::from_bytes(&[0; 56]).is_err());
+    assert!(VerifyingKey::from_bytes(&[0; 56]).is_err());
+    bytes[56..].fill(0);
+    let zero_s = Signature::from_bytes(&bytes).unwrap();
+    assert!(pk.verify(MSG, &zero_s).is_err());
+    bytes[..56].fill(0);
+    assert!(Signature::from_bytes(&bytes).is_err());
+    for i in 0..896 {
+        let mut altered = sig.to_bytes();
+        altered[i / 8] ^= 1 << (i % 8);
+        assert!(
+            Signature::from_bytes(&altered)
+                .and_then(|s| pk.verify(MSG, &s))
+                .is_err()
+        );
+    }
+}
+
+#[test]
+fn batch_coefficients_prevent_cancelling_errors() {
+    let sk = key(42);
+    let pk = sk.verifying_key();
+    let valid = sk.sign_with_aux(MSG, &[7; 32]).unwrap();
+    let mut plus = valid.to_bytes();
+    let mut minus = plus;
+    plus[56] += 1;
+    minus[56] -= 1;
+    let plus = Signature::from_bytes(&plus).unwrap();
+    let minus = Signature::from_bytes(&minus).unwrap();
+    for invalid in [plus, minus] {
+        assert_eq!(pk.verify(MSG, &invalid), Err(Error::InvalidSignature));
+    }
+    // Opposite errors cancel exactly if coefficient indices restart per pass.
+    for (a, b) in [(0, 1), (0, 4), (1, 5), (4, 8)] {
+        let mut items = [BatchItem {
+            key: &pk,
+            message: MSG,
+            signature: &valid,
+        }; 9];
+        items[a].signature = &plus;
+        items[b].signature = &minus;
+        assert_eq!(
+            verify_batch(&items, &mut Fixture(41)),
+            Err(Error::InvalidSignature),
+            "{a}, {b}"
+        );
+    }
+}

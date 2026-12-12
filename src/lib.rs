@@ -1,0 +1,84 @@
+//! Decaf448 keys, Schnorr signatures and cooperative signing.
+//!
+//! The group follows RFC 9496. The signature protocols are experimental and
+//! unaudited. Do not use them to secure funds. See the protocol specification
+//! and security notes in the repository before integrating.
+//!
+//! The core is allocation-free. The optional multiparty modules use `alloc`.
+#![no_std]
+
+#[cfg(any(feature = "musig2", feature = "frost"))]
+extern crate alloc;
+
+mod field;
+mod group;
+mod hash;
+mod keys;
+mod point;
+mod recoding;
+mod scalar;
+mod schnorr;
+mod table;
+
+pub use keys::{SigningKey, VerifyingKey};
+pub use rand_core;
+pub use schnorr::{BatchItem, Signature, verify_batch};
+pub use zeroize::Zeroizing;
+
+/// Encoded length of a scalar, secret key or public key in bytes.
+pub const KEY_LEN: usize = 56;
+/// Encoded length of a Schnorr signature in bytes.
+pub const SIGNATURE_LEN: usize = 112;
+
+/// A parsing, randomness, signing or verification error.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum Error {
+    /// Wrong length or noncanonical scalar.
+    InvalidScalar,
+    /// Zero is forbidden for this key, tweak or nonce.
+    ZeroScalar,
+    /// Wrong length, invalid encoding or forbidden identity point.
+    InvalidPoint,
+    /// Malformed signature or failed signature equation.
+    InvalidSignature,
+    /// The caller's random number generator failed.
+    Randomness,
+    /// A required collection was empty or had the wrong size.
+    InvalidCount,
+    /// Unknown, duplicate or out-of-order participant.
+    InvalidParticipant,
+    /// An invalid set of nonce commitments, or nonce bound to another session.
+    InvalidNonce,
+    /// The supplied signing key or share does not match the public context.
+    KeyMismatch,
+    /// A partial signature at this zero-based position failed verification.
+    InvalidPartial(usize),
+}
+
+impl core::fmt::Display for Error {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(match self {
+            Self::InvalidScalar => "invalid scalar encoding",
+            Self::ZeroScalar => "unexpected zero scalar",
+            Self::InvalidPoint => "invalid or identity group element",
+            Self::InvalidSignature => "invalid signature",
+            Self::Randomness => "random number generator failed",
+            Self::InvalidCount => "invalid number of inputs",
+            Self::InvalidParticipant => "invalid participant or participant order",
+            Self::InvalidNonce => "invalid nonce or session mismatch",
+            Self::KeyMismatch => "key does not match signing context",
+            Self::InvalidPartial(i) => return write!(f, "invalid partial signature at index {i}"),
+        })
+    }
+}
+impl core::error::Error for Error {}
+
+#[cfg(any(feature = "musig2", feature = "frost"))]
+mod multiparty;
+#[cfg(any(feature = "musig2", feature = "frost"))]
+pub use multiparty::{PartialSignature, PublicNonce, SecretNonce};
+#[cfg(feature = "frost")]
+pub mod frost;
+#[cfg(feature = "musig2")]
+pub mod musig2;
