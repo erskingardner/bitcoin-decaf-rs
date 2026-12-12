@@ -14,6 +14,12 @@ frost = []
 [profile.release]
 debug = "line-tables-only"
 
+# The release build without the optimizer, so a branch written in the source stays a branch.
+# Overflow checks and debug assertions stay off: their panic branches also test secret values.
+[profile.unoptimized]
+inherits = "release"
+opt-level = 0
+
 [dependencies]
 bitcoin-decaf = { path = "..", default-features = false }
 crypto-bigint = { version = "0.7.12", default-features = false, features = ["zeroize"] }

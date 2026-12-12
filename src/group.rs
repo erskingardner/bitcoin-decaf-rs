@@ -21,7 +21,9 @@ fn radix16(k: &Scalar) -> Zeroizing<[i8; 112]> {
 
 fn select(row: &[Affine; 8], digit: i8) -> Affine {
     let neg = Choice::from((digit as u8) >> 7);
-    let abs = digit.unsigned_abs();
+    // Not `unsigned_abs`: it is an `if` on the sign, which only the optimizer removes.
+    let mask = (digit >> 7) as u8;
+    let abs = ((digit as u8) ^ mask).wrapping_sub(mask);
     let mut out = Affine::IDENTITY;
     for (j, entry) in row.iter().enumerate() {
         out.conditional_assign(entry, abs.ct_eq(&((j + 1) as u8)));
