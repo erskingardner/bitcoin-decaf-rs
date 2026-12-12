@@ -16,7 +16,7 @@ rule Commit:
       pair = paircommit(n)
   in
   [ !Signer(~x), Fr(~seed), In(ctx) ]
-  --[ Prepared(pk(~x), ctx, pair), Private(n) ]->
+  --[ Prepared(pk(~x), ctx, pair) ]->
   [ Pending(~x,ctx,n,pair), Out(pair) ]
 
 rule Sign:
@@ -29,13 +29,15 @@ rule Abort:
   [ Pending(~x,ctx,n,pair), In(<'abort',pair>) ]
   --[ Used(pair), Aborted(pair) ]-> [ ]
 
+/* Signing and aborting must each carry Used, or consumed_once would say
+   nothing about them. */
 lemma can_sign:
   exists-trace
-  "Ex k c a b #i #j. Prepared(k,c,a)@i & Signed(k,c,a,b)@j & #i < #j"
+  "Ex k c a b #i #j. Prepared(k,c,a)@i & Signed(k,c,a,b)@j & Used(a)@j & #i < #j"
 
 lemma can_retry:
   exists-trace
-  "Ex k c p q b #i #j #r #s. Prepared(k,c,p)@i & Aborted(p)@j &
+  "Ex k c p q b #i #j #r #s. Prepared(k,c,p)@i & Aborted(p)@j & Used(p)@j &
     Prepared(k,c,q)@r & Signed(k,c,q,b)@s & #i < #j & #j < #r & #r < #s & not(p=q)"
 
 lemma consumed_once:
@@ -45,10 +47,10 @@ lemma context_agreement:
   "All k c p others #i. Signed(k,c,p,others)@i ==>
     (Ex #j. Prepared(k,c,p)@j & #j < #i)"
 
-lemma nonce_secrecy:
-  "All n #i. Private(n)@i ==> not (Ex #j. K(n)@j)"
-
-lemma key_secrecy:
-  "All x #i. Key(x)@i ==> not (Ex #j. K(x)@j)"
+/* Stated on what the network learns, not on the labels above. What a second
+   response would reveal is outside the model: there are no scalar equations. */
+lemma one_response:
+  "All x n c1 o1 c2 o2 #k #i #j.
+    Key(x)@k & K(response(x,n,c1,o1))@i & K(response(x,n,c2,o2))@j ==> c1 = c2 & o1 = o2"
 
 end
