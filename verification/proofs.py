@@ -1,4 +1,7 @@
-"""Build the Lean package and reject missing results or extra axioms."""
+"""Build the Lean package and reject missing results, changed statements or extra axioms."""
+import difflib
+import hashlib
+import json
 from pathlib import Path
 import re
 import runpy
@@ -6,18 +9,80 @@ import subprocess
 import tempfile
 
 directory = Path(__file__).with_name("lean").resolve()
-expected = set("""
-    schnorr response musig weight_nonzero weight_basis reconstruct frost public_zero
-    batch batch_single_error batch_unique_weight binding verification_share agreement tweaks
-    decode denominators addition extended double projective_add projective_double round_trip
-    evenRoot_sq evenRoot_unique inverse_sqrt wide prime_round_trip
-    carries comb_columns horner_sum fixed_base
-    field_congruent rust_shift rust_mask modulus_shape rust_chain rust_sqrt rust_add rust_add_closed
-    rust_sub_cached rust_affine rust_projective rust_double rust_equal rust_decode
-    rust_coordinates rust_add_valid rust_double_valid rust_sub_valid rust_sub_self rust_equal_equivalence
-    rust_accept_iff rust_decode_valid rust_round_trip
-""".split())
 allowed = {"propext", "Classical.choice", "Quot.sound"}
+# Lean reports what each theorem says, so that no edit of a proof file can change
+# or replace a statement unnoticed. The readable form hides implicit arguments,
+# instances and the types of numerals. The explicit form is hashed for that reason.
+STATEMENTS = r"""import Decaf
+
+section
+open Lean Meta Elab Command
+
+/-- Rust.lean is generated. The driver compares it with the extractor's output instead. -/
+def handwritten (module : Name) : Bool :=
+  (`Decaf).isPrefixOf module && module != `Decaf.Rust
+
+/-- Print a constant, then each hand-written definition that its statement relies on.
+Proofs are neither printed nor followed: any proof of the same statement is as good. -/
+partial def record (name : Name) : StateRefT NameSet MetaM Unit := do
+  if (← get).contains name then return
+  modify (·.insert name)
+  let info ← getConstInfo name
+  let (kind, terms) := match info with
+    | .thmInfo _ => ("theorem", [info.type])
+    | .defnInfo v => ("def", [info.type, v.value])
+    | .inductInfo v => ("inductive", info.type :: v.ctors.map (mkConst ·))
+    | .ctorInfo _ => ("constructor", [info.type])
+    | _ => ("other", [info.type])
+  let text ← withOptions (fun o => pp.funBinderTypes.set (pp.coercions.types.set o true) true) do
+    let signature := s!"{kind} {(← PrettyPrinter.ppSignature name).fmt}"
+    if let .defnInfo v := info then pure s!"{signature} :=\n{← ppExpr v.value}" else pure signature
+  let explicit ← withOptions (fun o => pp.proofs.set (pp.all.set o true) false) <|
+    terms.mapM fun term => (ppExpr term : MetaM Format)
+  IO.println (toJson (text, s!"{explicit}")).compress
+  let env ← getEnv
+  for used in terms.foldl (· ++ ·.getUsedConstants) #[] do
+    let some index := env.getModuleIdxFor? used | continue
+    if handwritten env.header.moduleNames[index]! && !((← getConstInfo used) matches .thmInfo _) then
+      record used
+
+/-- Record the named theorems, then every definition written in a hand-written file.
+The generated backend theorems use definitions that no theorem here mentions. -/
+def recordAll (names : Array Name) : StateRefT NameSet MetaM Unit := do
+  names.forM record
+  let env ← getEnv
+  for module in env.header.moduleNames, data in env.header.moduleData do
+    if handwritten module then
+      for name in data.constNames do
+        if !((← getConstInfo name) matches .thmInfo _) && (← findDeclarationRangesCore? name).isSome then
+          record name
+
+elab "#statements " names:ident* : command =>
+  liftTermElabM <| (recordAll (names.map (·.getId))).run' {}
+
+end
+"""
+
+
+def check_statements(output):
+    entries = []
+    for line in output.splitlines():
+        if line.startswith("["):
+            text, explicit = json.loads(line)
+            entries.append(f"{text}\n  sha256 {hashlib.sha256(explicit.encode()).hexdigest()}\n")
+    current = ("What each theorem states and how each hand-written definition is defined, as Lean elaborated them.\n"
+               "verification/proofs.py compares this record with the package on every run.\n\n"
+               + "\n".join(sorted(entries)))
+    record = directory / "statements.txt"
+    reviewed = record.read_text()
+    if current != reviewed:
+        candidate = directory / ".lake/build/statements.txt"
+        candidate.write_text(current)
+        diff = "".join(difflib.unified_diff(reviewed.splitlines(True), current.splitlines(True),
+                                            "statements.txt", "candidate"))
+        raise SystemExit(f"Statements or definitions changed. Review the diff, then copy\n{candidate}\n"
+                         f"to {record}\n{diff}")
+    print(f"Checked statements and definitions ({len(entries)})", flush=True)
 
 
 def check_axioms(output, expected):
@@ -46,16 +111,17 @@ def build():
     found = set()
     for file in (directory / "Decaf").glob("*.lean"):
         found.update(re.findall(r"^theorem (\w+)", file.read_text(), re.M))
-    if found != expected:
-        raise SystemExit(f"Review changes to the proof inventory: {found ^ expected}")
+    names = [f"Decaf.{name}" for name in sorted(found)]
 
     subprocess.run(["lake", "build"], cwd=directory, check=True)
     with tempfile.TemporaryDirectory() as tmp:
         audit = Path(tmp) / "Audit.lean"
-        audit.write_text("import Decaf\n" + "".join(f"#print axioms Decaf.{name}\n" for name in sorted(found)))
+        audit.write_text(STATEMENTS + "#statements " + " ".join(names) + "\n"
+                         + "".join(f"#print axioms {name}\n" for name in names))
         output = subprocess.check_output(["lake", "env", "lean", "-DwarningAsError=true", str(audit)],
                                          cwd=directory, text=True)
-    check_axioms(output, expected)
+    check_statements(output)
+    check_axioms(output, found)
 
 
 def limb_module(program):

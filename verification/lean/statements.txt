@@ -1,0 +1,407 @@
+What each theorem states and how each hand-written definition is defined, as Lean elaborated them.
+verification/proofs.py compares this record with the package on every run.
+
+constructor Decaf.Limb.mk {lo hi : ℕ} (val : ℤ) (lower : (↑lo : ℤ) ≤ val) (upper : val ≤ (↑hi : ℤ)) : Decaf.Limb lo hi
+  sha256 5c248486b8aaf3668681b77c97318dc3f029aef8a8ad3d528528b3c9e5f216e9
+
+def Decaf.Limb.add {l h a b : ℕ} (x : Decaf.Limb l h) (y : Decaf.Limb a b) : Decaf.Limb (l + a) (h + b) :=
+fun {l h a b : ℕ} (x : Decaf.Limb l h) (y : Decaf.Limb a b) => { val := x.val + y.val, lower := ⋯, upper := ⋯ }
+  sha256 fb574f0eb39076e48928fdfcb816dc57d0dd3304e4a4c54ee069890b0325e95f
+
+def Decaf.Limb.fit {l h : ℕ} (max : ℕ) (x : Decaf.Limb l h) : h ≤ max → Decaf.Limb l h :=
+fun {l h : ℕ} (max : ℕ) (x : Decaf.Limb l h) (x_1 : h ≤ max) => x
+  sha256 0a073aa80b9835640d1f20312d9941c8f3f9828053300523b48714f5163711ab
+
+def Decaf.Limb.high {l h : ℕ} (r : ℕ) (x : Decaf.Limb l h) (hr : 0 < r) : Decaf.Limb 0 (h / r) :=
+fun {l h : ℕ} (r : ℕ) (x : Decaf.Limb l h) (hr : 0 < r) => { val := x.val / (↑r : ℤ), lower := ⋯, upper := ⋯ }
+  sha256 7325c16cc5fadfb57a001dc3ad059ea2b69579e86efcf2ff73457f367fe1c08d
+
+def Decaf.Limb.lit (k : ℕ) : Decaf.Limb k k :=
+fun (k : ℕ) => { val := (↑k : ℤ), lower := ⋯, upper := ⋯ }
+  sha256 683459968c552941d1a7e57df91490c6258928ae9e0408386c66abe0fefebc09
+
+def Decaf.Limb.low {l h : ℕ} (r : ℕ) (x : Decaf.Limb l h) (hr : 0 < r) : Decaf.Limb 0 (r - 1) :=
+fun {l h : ℕ} (r : ℕ) (x : Decaf.Limb l h) (hr : 0 < r) =>
+  { val := x.val - (↑r : ℤ) * (x.val / (↑r : ℤ)), lower := ⋯, upper := ⋯ }
+  sha256 0c278d80728806d7164a6be89c5db54070e71c217a022c623c6dd30c908aa24d
+
+def Decaf.Limb.mul {l h a b : ℕ} (x : Decaf.Limb l h) (y : Decaf.Limb a b) : Decaf.Limb (l * a) (h * b) :=
+fun {l h a b : ℕ} (x : Decaf.Limb l h) (y : Decaf.Limb a b) => { val := x.val * y.val, lower := ⋯, upper := ⋯ }
+  sha256 d12d2b26eb1eda2a6453f1d109bea5b8551a44a675992eca16c58c634802a201
+
+def Decaf.Limb.sub {l h a b : ℕ} (x : Decaf.Limb l h) (y : Decaf.Limb a b) : b ≤ l → Decaf.Limb (l - b) (h - a) :=
+fun {l h a b : ℕ} (x : Decaf.Limb l h) (y : Decaf.Limb a b) (x_1 : b ≤ l) =>
+  { val := x.val - y.val, lower := ⋯, upper := ⋯ }
+  sha256 ca9b4618af28d2c1420a60fa6d938529aa190078da969896eb8a1ce38fd28b70
+
+def Decaf.Limb.val {lo hi : ℕ} (self : Decaf.Limb lo hi) : ℤ :=
+fun (lo hi : ℕ) (self : Decaf.Limb lo hi) => self.1
+  sha256 b5a609618e76a7eb9a566aed752f45385c0667cad4930e8c8124f2cf97716493
+
+def Decaf.P448 : ℕ :=
+2 ^ 448 - 2 ^ 224 - 1
+  sha256 a44cfede76b2c21750a37e79295683f272a9540f1382e023b5423896cbf8fe76
+
+def Decaf.evenRoot {p : ℕ} [Fact (Nat.Prime p)] (x : ZMod p) : ZMod p :=
+fun {p : ℕ} [Fact (Nat.Prime p)] (x : ZMod p) => if x.val % 2 = 0 then x else -x
+  sha256 776bd6a087dd254c24c30f344e30d47d95554e10a6078d62ba0561243a33d4c9
+
+def Decaf.exponent : ℕ :=
+(2 ^ 448 - 2 ^ 224 - 1 - 3) / 4
+  sha256 43bcdb50a38375aa08453019df67f8d8569548f34aceba4ce70c008ddbbb1e0e
+
+def Decaf.horner._f.{u_1} {V : Type u_1} [AddCommGroup V] (x✝ : ℕ) (f : Nat.below (motive := fun (x : ℕ) => (ℕ → V) → V) x✝)
+  (a : ℕ → V) : V :=
+fun {V : Type u_1} [AddCommGroup V] (x : ℕ) (f : Nat.below (motive := fun (x : ℕ) => (ℕ → V) → V) x) (a : ℕ → V) =>
+  (match (motive := (x : ℕ) → Nat.below (motive := fun (x : ℕ) => (ℕ → V) → V) x → V) x with
+    | 0 => fun (x : Nat.below (motive := fun (x : ℕ) => (ℕ → V) → V) 0) => 0
+    | n.succ => fun (x : Nat.below (motive := fun (x : ℕ) => (ℕ → V) → V) n.succ) =>
+      a 0 + 16 • x.1 fun (i : ℕ) => a (i + 1))
+    f
+  sha256 1838ab21aa349b84dbff94348c0dba2cdd34c957919b286c2a2753881cccb9d8
+
+def Decaf.horner.match_1✝.{u_1} (motive : ℕ → Sort u_1) (x✝ : ℕ) (h_1 : Unit → motive 0) (h_2 : (n : ℕ) → motive n.succ) :
+  motive x✝ :=
+fun (motive : ℕ → Sort u_1) (x : ℕ) (h_1 : Unit → motive 0) (h_2 : (n : ℕ) → motive n.succ) =>
+  Nat.casesOn x (h_1 ()) fun (n : ℕ) => h_2 n
+  sha256 eb42b013a85a582c5406993cd864aa6df200e2e72f78a49b4f92914d4b65aea2
+
+def Decaf.horner.{u_1} {V : Type u_1} [AddCommGroup V] (a : ℕ → V) : ℕ → V :=
+fun {V : Type u_1} [AddCommGroup V] (a : ℕ → V) (x : ℕ) =>
+  Nat.brecOn (motive := fun (x : ℕ) => (ℕ → V) → V) x Decaf.horner._f a
+  sha256 76e98a348b4ccd41cc26820a58d1e7aca5a672ac74b92ab64ef2758bab75fbc2
+
+def Decaf.negative {p : ℕ} (s : ZMod p) : Prop :=
+fun {p : ℕ} (s : ZMod p) => s.val % 2 ≠ 0
+  sha256 5fa20404f14beb885c2c4e4bf70d097f2d168b3c33e5da1ce15a36d556fb3712
+
+def Decaf.onCurve.{u_1} {F : Type u_1} [Field F] (d x y : F) : Prop :=
+fun {F : Type u_1} [Field F] (d x y : F) => x ^ 2 + y ^ 2 = 1 + d * x ^ 2 * y ^ 2
+  sha256 0bbe2ccc6bd93acdd4166b8a12c807d41d8e80aff4422868679db1fe33a74a9e
+
+def Decaf.scaled.{u_1} {F : Type u_1} [Field F] (x y z : F) : Decaf.Rust.Point F :=
+fun {F : Type u_1} [Field F] (x y z : F) => { x := x * z, y := y * z, z := z, t := x * y * z }
+  sha256 8c5415d5041e56fcdf93a04aef6a4e310bce811f94568cb71aab2e64a5534b2b
+
+def Decaf.valid.{u_1} {F : Type u_1} [Field F] (d : F) (p : Decaf.Rust.Point F) : Prop :=
+fun {F : Type u_1} [Field F] (d : F) (p : Decaf.Rust.Point F) =>
+  p.z ≠ 0 ∧ p.x * p.y = p.z * p.t ∧ p.x ^ 2 + p.y ^ 2 = p.z ^ 2 + d * p.t ^ 2
+  sha256 879005be3f3739e68c122713586a251c2fbdda00bab2787b8e2696b798ef4c25
+
+def Decaf.weight.{u_1, u_3} {F : Type u_1} {I : Type u_3} [Field F] [DecidableEq I] (S : Finset I) (x : I → F) (i : I) : F :=
+fun {F : Type u_1} {I : Type u_3} [Field F] [DecidableEq I] (S : Finset I) (x : I → F) (i : I) =>
+  (∏ j ∈ S.erase i, x j) / ∏ j ∈ S.erase i, (x j - x i)
+  sha256 682996163b643228fa86c8c283e0c8762f13b634a081c05f84b62c8a041eed27
+
+inductive Decaf.Limb (lo hi : ℕ) : Type
+  sha256 a50d1fd886e21db1d2524239f674083870bb7bbb8411a038dea2798416601a8b
+
+theorem Decaf.addition.{u_1} {F : Type u_1} [Field F] (d x y u v : F) (h : Decaf.onCurve d x y) (k : Decaf.onCurve d u v) :
+  have E := (x + y) * (u + v) - x * u - y * v;
+  have H := y * v - x * u;
+  have L := 1 - d * x * y * u * v;
+  have R := 1 + d * x * y * u * v;
+  (E * L) ^ 2 + (R * H) ^ 2 = (L * R) ^ 2 + d * (E * H) ^ 2
+  sha256 5506725d6507b5ddc282d239c02b02e92d846b4fd1c52aa0b7631e4f6eb3b25b
+
+theorem Decaf.agreement.{u_1, u_2} {F : Type u_1} {V : Type u_2} [Field F] [AddCommGroup V] [Module F V] (G : V) (x y : F) :
+  x • y • G = y • x • G
+  sha256 a835d5239408ebbc19bffc44c93164b38e6d56bdaff0a65370aab42865fc5a4a
+
+theorem Decaf.batch.{u_1, u_2, u_3} {F : Type u_1} {V : Type u_2} {I : Type u_3} [Field F] [AddCommGroup V] [Module F V]
+  (S : Finset I) (G : V) (R P : I → V) (u z c : I → F) (valid : ∀ i ∈ S, z i • G = R i + c i • P i) :
+  (∑ i ∈ S, u i * z i) • G = ∑ i ∈ S, (u i • R i + (u i * c i) • P i)
+  sha256 8e3bd01b6978d2a54defae998ddc4d488ca0071b62ca20741bd9c3bc5bc24388
+
+theorem Decaf.batch_single_error.{u_1, u_2, u_3} {F : Type u_1} {V : Type u_2} {I : Type u_3} [Field F] [AddCommGroup V]
+  [Module F V] (S : Finset I) (u : I → F) (err : I → V) (i : I) (hi : i ∈ S) (hu : u i ≠ 0) (bad : err i ≠ 0)
+  (others : ∀ j ∈ S, j ≠ i → err j = 0) : ∑ j ∈ S, u j • err j ≠ 0
+  sha256 595518fac93975dc36984820476773937908810f67188eb29da44a536a2509b9
+
+theorem Decaf.batch_unique_weight.{u_1, u_2} {F : Type u_1} {V : Type u_2} [Field F] [AddCommGroup V] [Module F V] (r rest : V)
+  (a b : F) (bad : r ≠ 0) (ha : a • r + rest = 0) (hb : b • r + rest = 0) : a = b
+  sha256 8436b0d5c9ac7d3c977bf5cbfe8ad8a13871d26b66284714172ce5441da7a506
+
+theorem Decaf.binding.{u_1, u_2} {F : Type u_1} {V : Type u_2} [Field F] [AddCommGroup V] [Module F V] (G : V) (x y : F)
+  (g : G ≠ 0) (eq : x • G = y • G) : x = y
+  sha256 550162ea152c1f76a1648b2e3adc9fbd12deca327eaba6d50a64898cea944ad9
+
+theorem Decaf.carries (n : ℕ) (u d c : ℕ → ℤ) (column : ∀ i < n, u i + c i = d i + 16 * c (i + 1)) :
+  ∑ i ∈ Finset.range n, 16 ^ i * u i + c 0 = ∑ i ∈ Finset.range n, 16 ^ i * d i + 16 ^ n * c n
+  sha256 854cbfe42f301c86803cb81af512e5ecf39c3e8ecdb20a9e7e2a40db9865eb62
+
+theorem Decaf.comb_columns (n : ℕ) (d : ℕ → ℤ) :
+  ∑ r ∈ Finset.range 8, 16 ^ r * ∑ w ∈ Finset.range n, (2 ^ 32) ^ w * d (8 * w + r) =
+    ∑ i ∈ Finset.range (n * 8), 16 ^ i * d i
+  sha256 5b85b9051c55245206cd2b5092bd91d1c6d99afb0ad72b1d21cfa9cd15670b01
+
+theorem Decaf.decode.{u_1} {F : Type u_1} [Field F] (s d q a inv u : F) (two : 2 ≠ 0) (roots : a * inv = 1)
+  (square : ((1 + s ^ 2) ^ 2 - 4 * d * s ^ 2) * (1 + s ^ 2) ^ 2 * q ^ 2 = 1)
+  (abs : u ^ 2 = (2 * s * q * (1 + s ^ 2) * a) ^ 2) :
+  have x := u * q * ((1 + s ^ 2) ^ 2 - 4 * d * s ^ 2) * inv;
+  have y := (1 - s ^ 2) * q * (1 + s ^ 2);
+  Decaf.onCurve d x y ∧ (x = 0 ↔ s = 0)
+  sha256 55f46aa0a8feaad5f80ba4ebfc021d892da735909cbed27496dfd17f83a0cb52
+
+theorem Decaf.denominators.{u_1} {F : Type u_1} [Field F] (d x y u v : F) (ns : ∀ (a : F), d * a ^ 2 ≠ 1)
+  (h : Decaf.onCurve d x y) (k : Decaf.onCurve d u v) : (1 - d * x * y * u * v) * (1 + d * x * y * u * v) ≠ 0
+  sha256 8525d7a829b1a47b2642d8074bdbdceadda9d75e3b85810c8c615582a9690d46
+
+theorem Decaf.double.{u_1} {F : Type u_1} [Field F] (d x y : F) (h : Decaf.onCurve d x y) :
+  have a := x ^ 2;
+  have b := y ^ 2;
+  have g := a + b;
+  have f := g - 2;
+  have e := (x + y) ^ 2 - g;
+  have m := a - b;
+  have l := 1 - d * x ^ 2 * y ^ 2;
+  have r := 1 + d * x ^ 2 * y ^ 2;
+  (e * f, g * m, f * g, e * m) = (-(2 * x * y * l), -(r * (b - a)), -(l * r), -(2 * x * y * (b - a)))
+  sha256 f98c21c699182a93a831ab53a6398c4ae0f9f37898f20729570666344d4f38ff
+
+theorem Decaf.evenRoot_sq {p : ℕ} [Fact (Nat.Prime p)] (x : ZMod p) : Decaf.evenRoot x ^ 2 = x ^ 2
+  sha256 b440fad8f18eb367d892c3067e9f598c3e935b9aacbd0422add8af0c3f8f6c59
+
+theorem Decaf.evenRoot_unique {p m : ℕ} [Fact (Nat.Prime p)] (hp : p = 4 * m + 3) (x y : ZMod p) (h : x ^ 2 = y ^ 2) :
+  Decaf.evenRoot x = Decaf.evenRoot y
+  sha256 ef1f28c3dd137bedd643c56f768b83eee0d2d164229ae2abe218beae26c123a8
+
+theorem Decaf.extended.{u_1} {F : Type u_1} [Field F] (e f g h : F) : e * f * (g * h) = f * g * (e * h)
+  sha256 5583c8250fe28c6c5b02ff250648b7eaa329bd6997047feb8860d04222d3274e
+
+theorem Decaf.field_congruent (a b : ℤ) (h : (↑Decaf.P448 : ℤ) ∣ a - b) : (↑a : ZMod Decaf.P448) = (↑b : ZMod Decaf.P448)
+  sha256 db00ed1c35d693cc5728f7e3ff3e51e1a60bb3ff4cacc17c08b87e0e9f37dd93
+
+theorem Decaf.fixed_base.{u_1} {V : Type u_1} [AddCommGroup V] (G : V) (u d c : ℕ → ℤ)
+  (column : ∀ i < 112, u i + c i = d i + 16 * c (i + 1)) (start : c 0 = 0) (stop : c 112 = 0) :
+  Decaf.horner (fun (r : ℕ) => ∑ w ∈ Finset.range 14, d (8 * w + r) • (2 ^ 32) ^ w • G) 8 =
+    (∑ i ∈ Finset.range 112, 16 ^ i * u i) • G
+  sha256 5ad04a34a7df4ff035b3ce1bbf251b8002d456d7e75906d0948cb1d6c4f2470c
+
+theorem Decaf.frost.{u_1, u_2, u_3} {F : Type u_1} {V : Type u_2} {I : Type u_3} [Field F] [AddCommGroup V] [Module F V]
+  [DecidableEq I] (S : Finset I) (G : V) (x : I → F) (f : Polynomial F) (D E : I → V) (b z : I → F) (c : F)
+  (inj : Set.InjOn x (↑S : Set I)) (deg : f.degree < (↑S.card : WithBot ℕ))
+  (checked : ∀ i ∈ S, z i • G = D i + b i • E i + (c * Decaf.weight S x i) • Polynomial.eval (x i) f • G) :
+  (∑ i ∈ S, z i) • G = ∑ i ∈ S, (D i + b i • E i) + c • Polynomial.eval 0 f • G
+  sha256 ba2b72948ee6258cacbb6c7916ad0beebacf75f4f81e2e5ede8c45012177b71b
+
+theorem Decaf.horner_sum.{u_1} {V : Type u_1} [AddCommGroup V] (a : ℕ → V) (n : ℕ) :
+  Decaf.horner a n = ∑ r ∈ Finset.range n, 16 ^ r • a r
+  sha256 4ae7408dd4edbaa7878c4f7229a71b834ee4db56b32f1cc51299fd482b0a1b05
+
+theorem Decaf.inverse_sqrt {p m : ℕ} [Fact (Nat.Prime p)] (hp : p = 4 * m + 3) (z w : ZMod p) (witness : z * w ^ 2 = 1) :
+  z * Decaf.evenRoot (z ^ m) ^ 2 = 1
+  sha256 bdf9bfb84ec9c3f3e1dfdd1556d52a9fd7ba3b61b2640fdff5baae4e3f240dc7
+
+theorem Decaf.modulus_shape : 2 ^ 448 - 2 ^ 224 - 1 = 4 * Decaf.exponent + 3
+  sha256 2a497747c297242056004537f6cdf43e125fe7656b051a57a1bc420253157f92
+
+theorem Decaf.musig.{u_1, u_2, u_3} {F : Type u_1} {V : Type u_2} {I : Type u_3} [Field F] [AddCommGroup V] [Module F V]
+  (S : Finset I) (G : V) (D E P : I → V) (a z : I → F) (b c t : F)
+  (checked : ∀ i ∈ S, z i • G = D i + b • E i + (c * a i) • P i) :
+  (∑ i ∈ S, z i + c * t) • G = ∑ i ∈ S, D i + b • ∑ i ∈ S, E i + c • (∑ i ∈ S, a i • P i + t • G)
+  sha256 22d6ba0ec059aa8906036332f33ea578cf4621c5580f6077d9f9b789b9a8211a
+
+theorem Decaf.prime_round_trip {p m : ℕ} [Fact (Nat.Prime p)] (hp : p = 4 * m + 3) (s d q a inv : ZMod p) (two : 2 ≠ 0)
+  (different : 1 - d ≠ 0) (roots : a * inv = 1)
+  (square : ((1 + s ^ 2) ^ 2 - 4 * d * s ^ 2) * (1 + s ^ 2) ^ 2 * q ^ 2 = 1) (accepted : s.val % 2 = 0) :
+  have v := 1 + s ^ 2;
+  have B := v ^ 2 - 4 * d * s ^ 2;
+  have u := Decaf.evenRoot (2 * s * q * v * a);
+  have x := u * q * B * inv;
+  have y := (1 - s ^ 2) * q * v;
+  have t := x * y;
+  have l := (x + t) * (x - t);
+  have r := Decaf.evenRoot ((l * (1 - d) * x ^ 2) ^ m);
+  have ratio := Decaf.evenRoot (r * l * a);
+  Decaf.evenRoot ((1 - d) * r * x * (inv * ratio - t)) = s
+  sha256 538b1ea5ac79e7a1d35206879f0ae170083eef0ef5cbb5fe0012c07decd453b2
+
+theorem Decaf.projective_add.{u_1} {F : Type u_1} [Field F] (d x y u v z w : F) (ns : ∀ (a : F), d * a ^ 2 ≠ 1)
+  (h : Decaf.onCurve d x y) (k : Decaf.onCurve d u v) (hz : z ≠ 0) (hw : w ≠ 0) :
+  have a := x * z * (u * w);
+  have b := y * z * (v * w);
+  have c := x * y * z * (d * (u * v * w));
+  have e := (x * z + y * z) * (u * w + v * w) - a - b;
+  have f := z * w - c;
+  have g := z * w + c;
+  have m := b - a;
+  have scale := z * w;
+  (e, f, g, m) =
+      (scale * ((x + y) * (u + v) - x * u - y * v), scale * (1 - d * x * y * u * v), scale * (1 + d * x * y * u * v),
+        scale * (y * v - x * u)) ∧
+    f * g ≠ 0
+  sha256 7f4e20ab1e953660c7c2f9211214dbcde2c809b08cb0710cb9a4f074c1e18db5
+
+theorem Decaf.projective_double.{u_1} {F : Type u_1} [Field F] (x y z : F) :
+  have g := (x * z) ^ 2 + (y * z) ^ 2;
+  ((x * z + y * z) ^ 2 - g, g - 2 * z ^ 2, g, (x * z) ^ 2 - (y * z) ^ 2) =
+    (z ^ 2 * ((x + y) ^ 2 - (x ^ 2 + y ^ 2)), z ^ 2 * (x ^ 2 + y ^ 2 - 2), z ^ 2 * (x ^ 2 + y ^ 2),
+      z ^ 2 * (x ^ 2 - y ^ 2))
+  sha256 ad489ea685ec8138b5f0cdeea06604f43dc690d48e94d598a5f891fc9a6aadaa
+
+theorem Decaf.public_zero.{u_1, u_3} {F : Type u_1} {I : Type u_3} [Field F] [DecidableEq I] (S : Finset I) (x : I → F)
+  (f : Polynomial F) (inj : Set.InjOn x (↑S : Set I)) (deg : f.degree < (↑S.card : WithBot ℕ)) (i : I) (hi : i ∈ S)
+  (zero : Polynomial.eval (x i) f = 0) :
+  ∑ j ∈ S.erase i, Decaf.weight S x j * Polynomial.eval (x j) f = Polynomial.eval 0 f
+  sha256 0d7543762d92d22944c8b34e2600b7fa7d887ca48e27b01faf70c1800107ca39
+
+theorem Decaf.reconstruct.{u_1, u_3} {F : Type u_1} {I : Type u_3} [Field F] [DecidableEq I] (S : Finset I) (x : I → F)
+  (f : Polynomial F) (inj : Set.InjOn x (↑S : Set I)) (deg : f.degree < (↑S.card : WithBot ℕ)) :
+  ∑ i ∈ S, Decaf.weight S x i * Polynomial.eval (x i) f = Polynomial.eval 0 f
+  sha256 05a9493c2e5fbc08d6488069438cb18981fc42b674f5d0a33cc0392a8c9d4d46
+
+theorem Decaf.response.{u_1, u_2} {F : Type u_1} {V : Type u_2} [Field F] [AddCommGroup V] [Module F V] (G : V)
+  (d e b w x : F) : (d + b * e + w * x) • G = d • G + b • e • G + w • x • G
+  sha256 1c2b79481868b5fa1abcf24a93c503b64088a22c56b0e437bba66de0a116c4ce
+
+theorem Decaf.round_trip.{u_1} {F : Type u_1} [Field F] (s d q a inv : F) (norm isr : F → F) (two : 2 ≠ 0)
+  (different : 1 - d ≠ 0) (roots : a * inv = 1)
+  (square : ((1 + s ^ 2) ^ 2 - 4 * d * s ^ 2) * (1 + s ^ 2) ^ 2 * q ^ 2 = 1) (norm_sq : ∀ (t : F), norm t ^ 2 = t ^ 2)
+  (canonical : ∀ (t w : F), t ^ 2 = w ^ 2 → norm t = norm w) (accepted : norm s = s)
+  (isr_ok : ∀ (z w : F), z * w ^ 2 = 1 → z * isr z ^ 2 = 1) :
+  have v := 1 + s ^ 2;
+  have B := v ^ 2 - 4 * d * s ^ 2;
+  have u := norm (2 * s * q * v * a);
+  have x := u * q * B * inv;
+  have y := (1 - s ^ 2) * q * v;
+  have t := x * y;
+  have m := (x + t) * (x - t);
+  have r := isr (m * (1 - d) * x ^ 2);
+  have ratio := norm (r * m * a);
+  norm ((1 - d) * r * x * (inv * ratio - t)) = s
+  sha256 d9f923dc464216d48830f86843e1afd9073cd162ff215e915c5e23be28a52a95
+
+theorem Decaf.rust_accept_iff {p : ℕ} [Fact (Nat.Prime p)] (hp : p = 4 * Decaf.exponent + 3) (d a inv s : ZMod p) :
+  have v := 1 + s ^ 2;
+  have z := (v ^ 2 - 4 * d * s ^ 2) * v ^ 2;
+  (Decaf.Rust.decode Decaf.evenRoot Decaf.negative d a inv s).1 ↔ (∃ (w : ZMod p), z * w ^ 2 = 1) ∧ s.val % 2 = 0
+  sha256 398a8d83bc9c8688eb47df496833c060e530bd6799fb7f36cb603af0c75cfe64
+
+theorem Decaf.rust_add.{u_1} {F : Type u_1} [Field F] (d x y u v z w : F) :
+  have e := (x + y) * (u + v) - x * u - y * v;
+  have h := y * v - x * u;
+  have l := 1 - d * x * y * u * v;
+  have r := 1 + d * x * y * u * v;
+  have k := (z * w) ^ 2;
+  Decaf.Rust.add d (Decaf.scaled x y z) (Decaf.scaled u v w) =
+    { x := k * (e * l), y := k * (r * h), z := k * (l * r), t := k * (e * h) }
+  sha256 245ace3d9c90a9b8798e7588c50cfa4f13fc5390faceac38fdbf9d01a9d4dd80
+
+theorem Decaf.rust_add_closed.{u_1} {F : Type u_1} [Field F] (d x y u v z w : F) (ns : ∀ (a : F), d * a ^ 2 ≠ 1)
+  (h : Decaf.onCurve d x y) (k : Decaf.onCurve d u v) (hz : z ≠ 0) (hw : w ≠ 0) :
+  Decaf.valid d (Decaf.Rust.add d (Decaf.scaled x y z) (Decaf.scaled u v w))
+  sha256 9db73a846221fe8b423431a6d1bfc180f95c587050edec069872b4fdace3768c
+
+theorem Decaf.rust_add_valid.{u_1} {F : Type u_1} [Field F] (d : F) (p q : Decaf.Rust.Point F) (ns : ∀ (a : F), d * a ^ 2 ≠ 1)
+  (hp : Decaf.valid d p) (hq : Decaf.valid d q) : Decaf.valid d (Decaf.Rust.add d p q)
+  sha256 0db679bb0b3ff2e16a66895e471e34ed851476dc8fd630c8b9d8fca22b605878
+
+theorem Decaf.rust_affine.{u_1} {F : Type u_1} [Field F] (d x y : F) (p : Decaf.Rust.Point F) :
+  have a := { x := x, y := y, xpy := x + y, dt := d * (x * y) };
+  Decaf.Rust.addAffine p a = Decaf.Rust.add d p (Decaf.Rust.asPoint a)
+  sha256 cef0aba04b67dd87fa15cf3f07848bb3412891d6aaa9680183a1fba5a8eecccb
+
+theorem Decaf.rust_chain.{u_1} {F : Type u_1} [Field F] (x : F) : Decaf.Rust.chain x = x ^ Decaf.exponent
+  sha256 be8fc93fd993443b6ae5a4a78a5c228cf6c151311b3e75349933457b5d31f4f6
+
+theorem Decaf.rust_coordinates.{u_1} {F : Type u_1} [Field F] (d : F) (p : Decaf.Rust.Point F) (hp : Decaf.valid d p) :
+  ∃ (x : F) (y : F) (z : F), z ≠ 0 ∧ Decaf.onCurve d x y ∧ p = Decaf.scaled x y z
+  sha256 0dbf521a7ab77a211d78fc086f2d28e244563aa0e0ad6b5e360daf803b1d05e7
+
+theorem Decaf.rust_decode {p : ℕ} [Fact (Nat.Prime p)] (d a inv s : ZMod p) :
+  have v := 1 + s ^ 2;
+  have b := v ^ 2 - 4 * d * s ^ 2;
+  have q := Decaf.evenRoot ((b * v ^ 2) ^ Decaf.exponent);
+  have x := Decaf.evenRoot (2 * s * q * v * a) * q * b * inv;
+  have y := (1 - s ^ 2) * q * v;
+  Decaf.Rust.decode Decaf.evenRoot Decaf.negative d a inv s =
+    (b * v ^ 2 * q ^ 2 = 1 ∧ s.val % 2 = 0, { x := x, y := y, z := 1, t := x * y })
+  sha256 64f2bca2e8f4b3a4569206b8bb50cb4e4806d698aedd39e8eca23c97cc85dbbf
+
+theorem Decaf.rust_decode_valid {p : ℕ} [Fact (Nat.Prime p)] (d a inv s : ZMod p) (two : 2 ≠ 0) (roots : a * inv = 1) :
+  have result := Decaf.Rust.decode Decaf.evenRoot Decaf.negative d a inv s;
+  result.1 → Decaf.valid d result.2 ∧ (Decaf.Rust.identity result.2 ↔ s = 0)
+  sha256 6222c24fff77f8f70968ba033be95b874e89f5557bb2278ab7bc294baf1d0f14
+
+theorem Decaf.rust_double.{u_1} {F : Type u_1} [Field F] (d x y z : F) (h : Decaf.onCurve d x y) :
+  have p := Decaf.scaled x y z;
+  have q := Decaf.Rust.add d p p;
+  Decaf.Rust.double p = { x := -q.x, y := -q.y, z := -q.z, t := -q.t }
+  sha256 d1fe17fbf317207cda57d1d28cf090bb6e9e1231501a7fe4e8692a38a6084b2d
+
+theorem Decaf.rust_double_valid.{u_1} {F : Type u_1} [Field F] (d : F) (p : Decaf.Rust.Point F) (ns : ∀ (a : F), d * a ^ 2 ≠ 1)
+  (hp : Decaf.valid d p) : Decaf.valid d (Decaf.Rust.double p)
+  sha256 6e7d63d6c0b856c9b810692954a2ac59be17e39803281b8821c3bb26546b2a49
+
+theorem Decaf.rust_encode_coset {p : ℕ} [Fact (Nat.Prime p)] (hp : p = 4 * Decaf.exponent + 3) (d a inv : ZMod p)
+  (q : Decaf.Rust.Point (ZMod p)) :
+  Decaf.Rust.encode Decaf.evenRoot d a inv { x := -q.x, y := -q.y, z := q.z, t := q.t } =
+    Decaf.Rust.encode Decaf.evenRoot d a inv q
+  sha256 f8ea9e65c9437bc7e8a5059243df1637e24d191b2c2d1a3dce963f836fa7cb00
+
+theorem Decaf.rust_equal.{u_1} {F : Type u_1} [Field F] (x y u v z w : F) (hz : z ≠ 0) (hw : w ≠ 0) :
+  Decaf.Rust.equal (Decaf.scaled x y z) (Decaf.scaled u v w) ↔ x * v = y * u
+  sha256 09ca67132c0987bacd4f067bca7d8dd6402d355bcb5332c741b3a2bc48e4caa1
+
+theorem Decaf.rust_equal_equivalence.{u_1} {F : Type u_1} [Field F] (d : F) :
+  Equivalence fun (p q : { v : Decaf.Rust.Point F // Decaf.valid d v }) =>
+    Decaf.Rust.equal (↑p : Decaf.Rust.Point F) (↑q : Decaf.Rust.Point F)
+  sha256 9331bf96ecfd8f1f6a12df48a3b3443de325d92235b8a51da2858f89ea38dcfa
+
+theorem Decaf.rust_mask {l h : ℕ} (x : Decaf.Limb l h) (n : ℕ) :
+  (Decaf.Limb.low (2 ^ n) x ⋯).val = (↑(x.val.toNat &&& 2 ^ n - 1) : ℤ)
+  sha256 114413381f0ec8b3e40798ec511364444cb7b0794a9fae690704e95c092e4684
+
+theorem Decaf.rust_projective.{u_1} {F : Type u_1} [Field F] (c : Decaf.Rust.Completed F) :
+  Decaf.Rust.projective c = ((Decaf.Rust.extended c).x, (Decaf.Rust.extended c).y, (Decaf.Rust.extended c).z)
+  sha256 325aa273a0a78ddb6ea8ba69ce71abf8ef7de62408dd9af659939a0a94bc8369
+
+theorem Decaf.rust_round_trip {p : ℕ} [Fact (Nat.Prime p)] (hp : p = 4 * Decaf.exponent + 3) (d a inv s : ZMod p) (two : 2 ≠ 0)
+  (different : 1 - d ≠ 0) (roots : a * inv = 1) :
+  have result := Decaf.Rust.decode Decaf.evenRoot Decaf.negative d a inv s;
+  result.1 → Decaf.Rust.encode Decaf.evenRoot d a inv result.2 = s
+  sha256 4ad3026fcee9ff2e86aa7ed9718d05c07a6da41c072b5d408dd7fb4a6f205f21
+
+theorem Decaf.rust_shift {l h : ℕ} (x : Decaf.Limb l h) (n : ℕ) : (Decaf.Limb.high (2 ^ n) x ⋯).val = (↑(x.val.toNat >>> n) : ℤ)
+  sha256 609388f31f5b770b40056dfe06293852e631338f63535c0a3447aa6f945a334d
+
+theorem Decaf.rust_sqrt.{u_1} {F : Type u_1} [Field F] (norm : F → F) (z : F) :
+  Decaf.Rust.sqrtRatio norm 1 z = (z * (z ^ Decaf.exponent) ^ 2 = 1, norm (z ^ Decaf.exponent))
+  sha256 d8a4de855435ef930e90d581711a357bc3aeeb4872c2c1e64bb6da1f38a73c0d
+
+theorem Decaf.rust_sub_cached.{u_1} {F : Type u_1} [Field F] (d : F) (p q : Decaf.Rust.Point F) :
+  Decaf.Rust.subCached p (Decaf.Rust.cached d q) = Decaf.Rust.add d p (Decaf.Rust.neg q)
+  sha256 2ead49fd9448494db3857d181a101930221cc53cf1d27b749ae232b71737dc1e
+
+theorem Decaf.rust_sub_self.{u_1} {F : Type u_1} [Field F] (d : F) (p : Decaf.Rust.Point F) :
+  Decaf.Rust.identity (Decaf.Rust.subCached p (Decaf.Rust.cached d p))
+  sha256 540c0b10b68156032bac7d78b0d0e902b39b39b2dfb7cfc3ff81b4b78cfbad32
+
+theorem Decaf.rust_sub_valid.{u_1} {F : Type u_1} [Field F] (d : F) (p q : Decaf.Rust.Point F) (ns : ∀ (a : F), d * a ^ 2 ≠ 1)
+  (hp : Decaf.valid d p) (hq : Decaf.valid d q) : Decaf.valid d (Decaf.Rust.subCached p (Decaf.Rust.cached d q))
+  sha256 29625a9e9903415244c370bd63d14bf79d140fe64dc26bb0cbad42e78e783d48
+
+theorem Decaf.schnorr.{u_1, u_2} {F : Type u_1} {V : Type u_2} [Field F] [AddCommGroup V] [Module F V] (G : V) (k c x : F) :
+  (k + c * x) • G = k • G + c • x • G
+  sha256 83c9e1cd02799d413f77574e5d827deda1c250899a95d94b38840925ad48dd10
+
+theorem Decaf.tweaks.{u_1, u_2} {F : Type u_1} {V : Type u_2} [Field F] [AddCommGroup V] [Module F V] (G : V) (x t : F) :
+  (x + t) • G = x • G + t • G ∧ (x * t) • G = t • x • G
+  sha256 d0d4f7500d40364189db906e50509081550ce457653f0d29c8211fe5ca63fd36
+
+theorem Decaf.verification_share.{u_1, u_2} {F : Type u_1} {V : Type u_2} [Field F] [AddCommGroup V] [Module F V] (G : V)
+  (x : F) (a : ℕ → F) (t : ℕ) : (∑ i ∈ Finset.range t, x ^ i * a i) • G = ∑ i ∈ Finset.range t, x ^ i • a i • G
+  sha256 f5c598329433d84e5be599db0050848ee1a3483162162a335d75df3039765fd9
+
+theorem Decaf.weight_basis.{u_1, u_3} {F : Type u_1} {I : Type u_3} [Field F] [DecidableEq I] (S : Finset I) (x : I → F)
+  (i : I) : Decaf.weight S x i = Polynomial.eval 0 (Lagrange.basis S x i)
+  sha256 ecd8423e069d0b2ddfb6d13846aa2bc16762bc87e84c3b3b0dc82792067020b6
+
+theorem Decaf.weight_nonzero.{u_1, u_3} {F : Type u_1} {I : Type u_3} [Field F] [DecidableEq I] (S : Finset I) (x : I → F)
+  (i : I) (inj : Set.InjOn x (↑S : Set I)) (nz : ∀ j ∈ S, x j ≠ 0) (hi : i ∈ S) : Decaf.weight S x i ≠ 0
+  sha256 90c72eeaeba145533eecb656b1ff77b3f473fd8a53820545ed0090146f5790e1
+
+theorem Decaf.wide {p : ℕ} [Fact (Nat.Prime p)] (lo hi : ℕ) :
+  (↑lo : ZMod p) + (↑hi : ZMod p) * (↑(2 ^ 448 % p) : ZMod p) = (↑(lo + hi * 2 ^ 448) : ZMod p)
+  sha256 28580e854cae181a1c9da29be4ab73413e4cfcf2780035974e8aa93754fabfc0
