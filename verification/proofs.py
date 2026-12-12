@@ -33,6 +33,7 @@ partial def record (name : Name) : StateRefT NameSet MetaM Unit := do
     | .defnInfo v => ("def", [info.type, v.value])
     | .inductInfo v => ("inductive", info.type :: v.ctors.map (mkConst ·))
     | .ctorInfo _ => ("constructor", [info.type])
+    | .axiomInfo _ => ("axiom", [info.type])
     | _ => ("other", [info.type])
   let text ← withOptions (fun o => pp.funBinderTypes.set (pp.coercions.types.set o true) true) do
     let signature := s!"{kind} {(← PrettyPrinter.ppSignature name).fmt}"
