@@ -1,4 +1,5 @@
-//! Fixed-schedule multiplication for secrets, width-5 Strauss for public inputs.
+//! Fixed-schedule multiplication for secrets. Width-5 Strauss for public inputs and for the
+//! release check of a response.
 use crate::{
     point::{Affine, Cached, Point},
     scalar::{Scalar, bytes, secret_bytes},
@@ -49,7 +50,8 @@ pub fn mul_base(k: &Scalar) -> Zeroizing<Point> {
     sum.clone()
 }
 
-/// Fixed schedule even when the scalar is zero. Used for key agreement.
+/// Fixed schedule even when the scalar is zero. Used for key agreement and for the
+/// multiplicative tweak of a public key.
 #[inline(never)]
 pub fn mul_secret(k: &Scalar, p: &Point) -> Zeroizing<Point> {
     let encoding = secret_bytes(k);
@@ -70,7 +72,11 @@ pub fn mul_secret(k: &Scalar, p: &Point) -> Zeroizing<Point> {
     sum.clone()
 }
 
-// All routines below are variable time. They may only see public values.
+// All routines below are variable time. Their inputs are public, with two qualifications.
+// A batch coefficient comes from the verifier's own random seed, which protects no secret.
+// The release check runs them on a signature's response or a partial response before it is
+// released. A response that fails the check is withheld, so it was recoded here without
+// becoming public. `declassify::Public` lists both kinds of response.
 const NAF_LEN: usize = 448;
 
 /// Read five bits at a time, carrying one bit between windows.

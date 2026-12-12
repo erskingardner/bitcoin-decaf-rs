@@ -271,7 +271,7 @@ impl<'a> Session<'a> {
                 Terms {
                     // A failed check names the signer. A list position could
                     // be mistaken for another signer's identifier.
-                    index: usize::from(id),
+                    signer: usize::from(id),
                     key,
                     nonce,
                     binding,

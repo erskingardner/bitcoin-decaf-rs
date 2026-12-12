@@ -51,7 +51,7 @@ fn python_transcript_with_duplicates_and_tweaks() {
     let sig = session.aggregate(&partials).unwrap();
     assert_eq!(sig.to_bytes().as_slice(), vector("MuSig2.signature"));
     pk.verify(MSG, &sig).unwrap();
-    assert!(pk.verify(b"changed", &sig).is_err());
+    assert_eq!(pk.verify(b"changed", &sig), Err(Error::InvalidSignature));
     assert_eq!(session.aggregate(&partials[1..]), Err(Error::InvalidCount));
     assert_eq!(
         session.verify_partial(4, &partials[0]),

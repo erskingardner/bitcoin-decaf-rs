@@ -169,7 +169,7 @@ impl VerifyingKey {
         public
     }
 
-    /// Return tweak * P. Reject a noncanonical tweak or identity result.
+    /// Return tweak * P. Reject a noncanonical or zero tweak.
     pub fn mul_tweak(&self, tweak: &[u8]) -> Result<Self, Error> {
         let mut k = Zeroizing::new(Scalar::ZERO);
         scalar::parse(tweak, &mut k)?;

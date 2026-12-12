@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 """Reference implementation of BIP-340-style Schnorr signatures over decaf448.
 
-Written from RFC 9496 (decaf448) and docs/PROTOCOLS.md, independently of the Rust code
-in src/. It favours obviousness over speed: affine Edwards coordinates,
+Taken from big-bitcoin-curves, where this paragraph began "Written from RFC 9496 (decaf448)
+and docs/DECAF448_SCHNORR.md, independently of the Rust code in compare/src/decaf448/."
+The field and point code in src/ is adapted from that Rust code, and docs/PROTOCOLS.md now
+defines the scheme. Only this docstring and two comments differ from the original: see
+docs/PROVENANCE.md. It favours obviousness over speed: affine Edwards coordinates,
 double-and-add scalar multiplication, Python integers for everything.
 
     python3 -I reference/decaf448_schnorr.py           # self-test against RFC 9496
@@ -122,7 +125,7 @@ GENERATOR = decode(bytes.fromhex("66" * 28 + "33" * 28))
 # --- The signature scheme (docs/PROTOCOLS.md) ----------------------------------------
 
 TAG_PREFIX_LEN = 68  # two copies fill one 136-byte SHAKE256 rate block
-WIDE = 112  # bytes read for a value reduced mod l (2 * 56, as Ed448)
+WIDE = 112  # bytes read for a value reduced mod l (2 * 56)
 
 
 def tagged_hash(tag, data, out_len):

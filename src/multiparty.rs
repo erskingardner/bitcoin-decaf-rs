@@ -40,11 +40,11 @@ impl PublicNonce {
 /// One-use state. Keep it private until round two, then pass it by value.
 /// Never restore a snapshot or reuse a random stream across signing attempts.
 ///
-/// ```compile_fail
+/// ```compile_fail,E0382
 /// use bitcoin_decaf::SecretNonce;
 /// fn duplicate(n: SecretNonce) -> (SecretNonce, SecretNonce) { (n, n) }
 /// ```
-/// ```compile_fail
+/// ```compile_fail,E0599
 /// use bitcoin_decaf::SecretNonce;
 /// fn copy(n: &SecretNonce) -> SecretNonce { (*n).clone() }
 /// ```
@@ -138,7 +138,8 @@ impl PartialSignature {
 
 /// Public inputs for z_i G = D_i + binding_i E_i + weight_i P_i.
 pub(crate) struct Terms {
-    pub index: usize,
+    /// What a failed check reports: the key-list slot in MuSig2, the identifier in FROST.
+    pub signer: usize,
     pub key: VerifyingKey,
     pub nonce: PublicNonce,
     pub binding: Scalar,
@@ -155,7 +156,7 @@ impl Terms {
         if bool::from(lhs.ct_eq(&self.nonce.first.point)) {
             Ok(())
         } else {
-            Err(Error::InvalidPartial(self.index))
+            Err(Error::InvalidPartial(self.signer))
         }
     }
 }
@@ -172,7 +173,7 @@ mod tests {
             second: g,
         };
         let terms = Terms {
-            index: 3,
+            signer: 3,
             key: g,
             nonce,
             binding: Scalar::ONE,

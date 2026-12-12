@@ -73,7 +73,8 @@ theorem frost (S : Finset I) (G : V) (x : I → F) (f : F[X]) (D E : I → V)
   rw [sum_smul, sum_congr rfl checked, sum_add_distrib, ← reconstruct S x f inj deg]
   simp only [sum_smul, smul_sum, mul_smul]
 
-/-- Why the importer must reject a zero anywhere in the roster. -/
+/-- A signer whose share is zero adds nothing: the other signers' weighted shares already
+sum to the secret. The library refuses such a share where it is used, not at package import. -/
 theorem public_zero (S : Finset I) (x : I → F) (f : F[X])
     (inj : Set.InjOn x S) (deg : f.degree < S.card) (i : I) (hi : i ∈ S)
     (zero : f.eval (x i) = 0) :

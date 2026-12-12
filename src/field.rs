@@ -177,7 +177,8 @@ impl Fe {
         (check.ct_eq(u), r.abs())
     }
 
-    /// Variable-time inversion, by Fermat (`self^(p - 2)`). Public inputs only.
+    /// Inversion by Fermat (`self^(p - 2)`): the fixed chain above, two squarings and one
+    /// multiplication. Test only.
     #[cfg(test)]
     pub fn invert(&self) -> Self {
         // p - 2 = (p - 3) / 4 * 4 + 1.

@@ -22,8 +22,9 @@ with open("vectors/decaf448_schnorr_v1.csv") as f:
                 ("batch", [int(i) * 2, int(i) % 4, int(i), 7]),
             ):
                 (base / name / f"case-{i}").write_bytes(bytes(header) + msg)
-# Encodings above the field prime p, which no decoder may reduce. About one s in
-# four is itself the encoding of a group element.
+# The sixteen values p + s just above the field prime p, which no decoder may reduce.
+# Reduced, p + s would read as s, and s = 2, 6, 8 and 12 encode group elements, so a
+# decoder that reduces would accept those four inputs.
 for s in range(1, 17):
     (base / "wire" / f"above-p-{s}").write_bytes((2**448 - 2**224 - 1 + s).to_bytes(56, "little"))
 # Errors of +1 and -1 on every pair of positions in a batch of thirteen, which

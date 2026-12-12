@@ -53,7 +53,7 @@ The API takes inspiration from [libsecp256k1](https://github.com/bitcoin-core/se
 - [Protocol definitions and wire formats](docs/PROTOCOLS.md) describe all hashes, scalar encodings, round inputs and deviations from related standards.
 - [Security assumptions and assurance limits](SECURITY.md) cover nonce management, dealer trust, secret handling and work required before deployment.
 - [Formal verification](verification/README.md) explains how Lean checks formulas extracted from Rust and arithmetic from both Fiat backends. It includes replay commands and the limits of the Lean, Kani, Tamarin and PARI/GP results.
-- [Provenance and reproducibility](docs/PROVENANCE.md) identifies the extracted code and the independent checks.
+- [Provenance and reproducibility](docs/PROVENANCE.md) identifies the extracted code and the comparisons with other implementations, and says what each of those shares with the library.
 
 ```sh
 cargo test --locked --all-features
