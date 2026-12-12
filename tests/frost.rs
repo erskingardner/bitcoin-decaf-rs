@@ -73,13 +73,13 @@ fn python_transcript_and_wire_import() {
     );
     assert_eq!(
         session.verify_partial(5, &partials[0].1),
-        Err(Error::InvalidPartial(2))
+        Err(Error::InvalidPartial(5))
     );
     partials.swap(0, 1);
     assert_eq!(session.aggregate(&partials), Err(Error::InvalidParticipant));
     partials.swap(0, 1);
     partials[1].1 = partials[0].1;
-    assert_eq!(session.aggregate(&partials), Err(Error::InvalidPartial(1)));
+    assert_eq!(session.aggregate(&partials), Err(Error::InvalidPartial(3)));
 }
 
 #[test]
@@ -215,7 +215,7 @@ fn rejects_identity_share_even_outside_signing_subset() {
 }
 
 #[test]
-fn copied_nonce_pair_fails_at_the_copiers_position() {
+fn copied_nonce_pair_fails_at_the_copiers_identifier() {
     let (pkg, shares) = deal(&key(23), 2, 3, &mut Fixture(16)).unwrap();
     let secret = shares[0].commit(MSG, &mut Fixture(17)).unwrap();
     let n = secret.public_nonce();
@@ -223,8 +223,34 @@ fn copied_nonce_pair_fails_at_the_copiers_position() {
     let z = session.sign(&shares[0], secret).unwrap();
     assert_eq!(
         session.aggregate(&[(1, z), (3, z)]),
-        Err(Error::InvalidPartial(1))
+        Err(Error::InvalidPartial(3))
     );
+}
+
+#[test]
+fn invalid_partial_names_the_signer_not_its_list_position() {
+    // Signer 9 sits at list position 2, and 2 is another signer's identifier.
+    let (pkg, shares) = deal(&key(23), 3, 9, &mut Fixture(33)).unwrap();
+    let signers = [2, 5, 9].map(|id| &shares[id - 1]);
+    let mut rng = Fixture(34);
+    let nonces = signers.map(|s| s.commit(MSG, &mut rng).unwrap());
+    let list: Vec<_> = signers
+        .iter()
+        .zip(&nonces)
+        .map(|(s, n)| (s.identifier(), n.public_nonce()))
+        .collect();
+    let session = Session::new(&pkg, &list, MSG).unwrap();
+    let mut partials: Vec<_> = signers
+        .iter()
+        .zip(nonces)
+        .map(|(s, n)| (s.identifier(), session.sign(s, n).unwrap()))
+        .collect();
+    partials[2].1 = partials[0].1;
+    assert_eq!(
+        session.verify_partial(9, &partials[2].1),
+        Err(Error::InvalidPartial(9))
+    );
+    assert_eq!(session.aggregate(&partials), Err(Error::InvalidPartial(9)));
 }
 
 #[test]

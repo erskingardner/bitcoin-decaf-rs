@@ -52,7 +52,8 @@ pub enum Error {
     InvalidNonce,
     /// The supplied signing key or share does not match the public context.
     KeyMismatch,
-    /// A partial signature at this zero-based position failed verification.
+    /// A partial signature failed verification. The number names its signer:
+    /// the zero-based key-list slot in MuSig2, the participant identifier in FROST.
     InvalidPartial(usize),
 }
 
@@ -68,7 +69,9 @@ impl core::fmt::Display for Error {
             Self::InvalidParticipant => "invalid participant or participant order",
             Self::InvalidNonce => "invalid nonce or session mismatch",
             Self::KeyMismatch => "key does not match signing context",
-            Self::InvalidPartial(i) => return write!(f, "invalid partial signature at index {i}"),
+            Self::InvalidPartial(i) => {
+                return write!(f, "invalid partial signature from signer {i}");
+            }
         })
     }
 }

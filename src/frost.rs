@@ -262,7 +262,7 @@ impl<'a> Session<'a> {
         let pk = public.verifying_key();
         let mut signers = Vec::with_capacity(list.len());
         let mut sum = Point::IDENTITY;
-        for (index, &(id, nonce)) in list.iter().enumerate() {
+        for &(id, nonce) in list {
             let binding = hash::scalar(
                 b"FROST-Decaf448/v1/binding",
                 &[
@@ -279,7 +279,9 @@ impl<'a> Session<'a> {
             signers.push((
                 id,
                 Terms {
-                    index,
+                    // A failed check names the signer. A list position could
+                    // be mistaken for another signer's identifier.
+                    index: usize::from(id),
                     key,
                     nonce,
                     binding,
@@ -326,6 +328,7 @@ impl<'a> Session<'a> {
     }
 
     /// Verify each response in commitment-list order and check the final Schnorr signature.
+    /// A failed response is reported with its participant identifier.
     pub fn aggregate(&self, partials: &[(u16, PartialSignature)]) -> Result<Signature, Error> {
         if partials.len() != self.signers.len() {
             return Err(Error::InvalidCount);
