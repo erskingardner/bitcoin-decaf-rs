@@ -8,7 +8,7 @@ public section
 namespace Decaf
 variable {F : Type*} [Field F]
 
-def onCurve (d x y : F) : Prop := x^2 + y^2 = 1 + d*x^2*y^2
+@[expose] def onCurve (d x y : F) : Prop := x^2 + y^2 = 1 + d*x^2*y^2
 
 /-- The decoder's only square root is checked via a multiplication witness.
 The sign choice in abs may be either square root. -/

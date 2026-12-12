@@ -38,7 +38,7 @@ jobs:
         env:
           RUSTDOCFLAGS: -D warnings
         run: |
-          for manifest in Cargo.toml ctgrind/Cargo.toml fuzz/Cargo.toml; do
+          for manifest in Cargo.toml ctgrind/Cargo.toml fuzz/Cargo.toml verification/extract/Cargo.toml; do
             cargo +stable fmt --manifest-path "$manifest" -- --check
             cargo +stable clippy --locked --manifest-path "$manifest" --all-targets -- -D warnings
           done
@@ -80,7 +80,7 @@ jobs:
           persist-credentials: false
       - run: |
           rustup toolchain install nightly --profile minimal
-          cargo +nightly install --locked cargo-fuzz --version 0.13.1
+          cargo +stable install --locked cargo-fuzz --version 0.13.1
           scripts/fuzz-smoke.sh 20
           git diff --exit-code -- fuzz/Cargo.lock
 
@@ -95,3 +95,4 @@ jobs:
           cargo +stable audit
           cargo +stable audit --file fuzz/Cargo.lock
           cargo +stable audit --file ctgrind/Cargo.lock
+          cargo +stable audit --file verification/extract/Cargo.lock

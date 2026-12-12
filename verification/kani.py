@@ -1,5 +1,6 @@
-"""Verify the production recoders, reach edge cases and reject faulty variants."""
+"""Check Rust recoding and field encodings, reach edge cases and reject faulty variants."""
 from pathlib import Path
+import runpy
 import subprocess
 import tempfile
 
@@ -38,3 +39,40 @@ with tempfile.TemporaryDirectory() as tmp:
             or "assertion failed: (-8..=7).contains(&digit)" not in log):
         raise SystemExit("Missing Kani counterexamples")
     print("Both negative controls detected")
+
+# Use the same resolved dependency and digest pins as the Lean driver. Compile
+# both backends together even on a host that only uses one natively.
+with tempfile.TemporaryDirectory() as tmp:
+    directory = Path(tmp)
+    codec = directory / "codec.rs"
+    codec.write_bytes(harness.with_name("codec.rs").read_bytes())
+    for width, code in runpy.run_path(str(harness.with_name("limbs.py")))["sources"]():
+        (directory / f"fiat{width}.rs").write_text(code)
+    status, log = verify(codec, directory / "codec")
+    if (status or "6 successfully verified harnesses, 0 failures, 6 total" not in log
+            or log.count("2 of 2 cover properties satisfied") != 2):
+        raise SystemExit("Expected both codecs, both selections and all reduction witnesses")
+
+# Exercise the crate's field wrappers with real subtle and fiat-crypto. Cargo
+# needs the declared example to resolve the original manifest even with --lib.
+with tempfile.TemporaryDirectory() as tmp:
+    directory = Path(tmp)
+    for name in ("Cargo.toml", "Cargo.lock", "examples/cooperative.rs", "src/field.rs"):
+        dest = directory / name
+        dest.parent.mkdir(exist_ok=True)
+        dest.write_bytes((root / name).read_bytes())
+    (directory / "src/lib.rs").write_bytes(harness.with_name("canonical.rs").read_bytes())
+    field = (directory / "src/field.rs").read_text()
+    predicate = 'target_pointer_width = "32"'
+    if field.count(predicate) != 3:
+        raise SystemExit("Review the field backend selector")
+    (directory / "src/alternate.rs").write_text(field.replace(predicate, f"not({predicate})"))
+    run = subprocess.run(["cargo", "kani", "--lib", "--output-format", "terse"],
+                         cwd=directory, text=True, timeout=900, stdout=subprocess.PIPE,
+                         stderr=subprocess.STDOUT)
+    print(run.stdout, flush=True)
+    if (directory / "Cargo.lock").read_bytes() != (root / "Cargo.lock").read_bytes():
+        raise SystemExit("Kani changed the field wrapper dependency resolution")
+    if (run.returncode or "2 successfully verified harnesses, 0 failures, 2 total" not in run.stdout
+            or run.stdout.count("3 of 3 cover properties satisfied") != 2):
+        raise SystemExit("Expected both canonical parsers and all boundary witnesses")
