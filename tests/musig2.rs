@@ -62,6 +62,57 @@ fn python_transcript_with_duplicates_and_tweaks() {
 }
 
 #[test]
+fn python_transcript_with_258_slots_and_no_tweak() {
+    // The last two slot indices need a second byte. Three copies of the first key
+    // precede the second distinct one, which then recurs.
+    let keys: Vec<_> = [5, 5, 5, 7, 11, 7]
+        .repeat(43)
+        .into_iter()
+        .map(key)
+        .collect();
+    let public: Vec<_> = keys.iter().map(SigningKey::verifying_key).collect();
+    let ctx = KeyAggContext::new(&public).unwrap();
+    assert_eq!(
+        ctx.verifying_key().to_bytes().as_slice(),
+        vector("MuSig2.wide.key")
+    );
+    let secret: Vec<_> = keys
+        .iter()
+        .enumerate()
+        .map(|(i, k)| ctx.commit(i, k, MSG, &mut Fixture((10 + i) as u8)).unwrap())
+        .collect();
+    let nonces: Vec<_> = secret.iter().map(SecretNonce::public_nonce).collect();
+    assert_eq!(
+        nonces[257].to_bytes().as_slice(),
+        vector("MuSig2.wide.nonce.257")
+    );
+    let session = Session::new(&ctx, &nonces, MSG).unwrap();
+    let partials: Vec<_> = secret
+        .into_iter()
+        .enumerate()
+        .map(|(i, n)| session.sign(i, &keys[i], n).unwrap())
+        .collect();
+    assert_eq!(
+        partials[257].to_bytes().as_slice(),
+        vector("MuSig2.wide.partial.257")
+    );
+    let sig = session.aggregate(&partials).unwrap();
+    assert_eq!(sig.to_bytes().as_slice(), vector("MuSig2.wide.signature"));
+}
+
+#[test]
+fn python_aggregates_without_a_second_key() {
+    // No key differs from the first, so no coefficient is one, even for a lone signer.
+    for count in [1, 3] {
+        let ctx = KeyAggContext::new(&vec![key(5).verifying_key(); count]).unwrap();
+        assert_eq!(
+            ctx.verifying_key().to_bytes().as_slice(),
+            vector(&format!("MuSig2.equal.{count}.key"))
+        );
+    }
+}
+
+#[test]
 fn rejects_wrong_key_nonce_message_slot_and_tweak() {
     let keys = [key(1), key(2)];
     let public = keys.each_ref().map(SigningKey::verifying_key);

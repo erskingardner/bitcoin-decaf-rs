@@ -11,6 +11,7 @@ root = Path(__file__).resolve().parents[1]
 cases = [
     ("schnorr", "(pass * 4 + i) as u64", "i as u64", "schnorr", "batch_coefficients_prevent_cancelling_errors"),
     ("schnorr", "(pass * 4 + i) as u64", "(pass + 4 + i) as u64", "schnorr", "batch_coefficients_prevent_cancelling_errors"),
+    ("schnorr", "(pass * 4 + i) as u64", "(pass * 4 + i) as u8 as u64", "schnorr", "batch_coefficients_prevent_cancelling_errors"),
     ("schnorr", "&[&key, &index.to_le_bytes()]", "&[&index.to_le_bytes()]", "lib", "schnorr::tests::batch_equation_matches_python_reference"),
     ("schnorr", "hash::finish::<64>(transcript)", "hash::finish::<1>(transcript)", "lib", "schnorr::tests::batch_equation_matches_python_reference"),
     ("schnorr", "transcript.update(&seed);", "", "lib", "schnorr::tests::batch_equation_matches_python_reference"),
@@ -20,7 +21,12 @@ cases = [
     ("multiparty", "self.context != context || ", "", "musig2", "rejects_wrong_key_nonce_message_slot_and_tweak"),
     ("multiparty", " || self.public != terms.nonce", "", "frost", "rejects_bad_participant_lists_and_session_substitution"),
     ("musig2", "self.keys.check(index, key)?;", "", "musig2", "rejects_wrong_key_nonce_message_slot_and_tweak"),
+    ("musig2", "(index as u64).to_le_bytes()", "(index as u8 as u64).to_le_bytes()", "musig2", "python_transcript_with_258_slots_and_no_tweak"),
     ("frost", "let x = from_id(id);\n    let mut numerator", "let x = from_id(id & 255);\n    let mut numerator", "frost", "sparse_multibyte_identifiers"),
+    ("frost", "self.id.to_le_bytes()", "(self.id & 255).to_le_bytes()", "frost", "python_transcript_with_two_byte_count_and_identifiers"),
+    ("frost", "scalar::bytes(&from_id(id))", "scalar::bytes(&from_id(id & 255))", "frost", "python_transcript_with_two_byte_count_and_identifiers"),
+    ("frost", "from_id(*id)", "from_id(*id & 255)", "frost", "python_transcript_with_two_byte_count_and_identifiers"),
+    ("frost", "n.to_le_bytes()", "(n & 255).to_le_bytes()", "frost", "python_transcript_with_two_byte_count_and_identifiers"),
 ]
 
 
