@@ -194,8 +194,8 @@ fn batch_coefficients_prevent_cancelling_errors() {
     for invalid in [plus, minus] {
         assert_eq!(pk.verify(MSG, &invalid), Err(Error::InvalidSignature));
     }
-    // Opposite errors cancel exactly if coefficient indices restart per pass.
-    for (a, b) in [(0, 1), (0, 4), (1, 5), (4, 8)] {
+    // Opposite errors cancel exactly if two positions share a coefficient.
+    for (a, b) in (0..9).flat_map(|a| (a + 1..9).map(move |b| (a, b))) {
         let mut items = [BatchItem {
             key: &pk,
             message: MSG,

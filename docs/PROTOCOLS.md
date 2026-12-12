@@ -27,7 +27,7 @@ signature = R || S(s)
 
 Fail on zero `k`. Verify before release. Verification requires exactly 112 bytes, valid non-identity `P` and `R`, canonical `s`, and `sG = R + cP`. Call the challenge function above `challenge(R, P, m)` throughout.
 
-For a nonempty ordered batch, draw a fresh 32-byte seed after the inputs are fixed. Index from zero. Concatenate `P_i || signature_i || LE8(len(m_i)) || m_i` for each entry, in order, as `B`. Compute `K = D("batch", seed || B)`. Set `u_0 = 1` and `u_i = F("batch", K || LE8(i))` for later entries. Reject any zero coefficient. Accept if `(sum u_i*s_i)G = sum (u_i*R_i + u_i*c_i*P_i)`. This randomized test can accept an invalid batch with nonzero probability. Use individual verification for deterministic decisions.
+For a nonempty ordered batch, draw a fresh 32-byte seed after the inputs are fixed. Index from zero. Concatenate `P_i || signature_i || LE8(len(m_i)) || m_i` for each entry, in order, as `B`. Compute `K = D("batch", seed || B)`. Set `u_0 = 1` and `u_i = F("batchcoef", K || LE8(i))` for later entries. The original draft uses `batch` for both hashes. Reject any zero coefficient. Accept if `(sum u_i*s_i)G = sum (u_i*R_i + u_i*c_i*P_i)`. This randomized test can accept an invalid batch with nonzero probability. Use individual verification for deterministic decisions.
 
 ## Common multiparty rules
 
