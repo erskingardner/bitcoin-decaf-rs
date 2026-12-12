@@ -8,6 +8,8 @@ const COUNT_ERRORS: usize = 0x1201;
 const MAKE_MEM_UNDEFINED: usize = 0x4d43_0001;
 /// `VG_USERREQ__MAKE_MEM_DEFINED` (memcheck tool base `'M','C'`, request 2).
 const MAKE_MEM_DEFINED: usize = 0x4d43_0002;
+/// `VG_USERREQ__GET_VBITS` (memcheck tool base `'M','C'`, request 8).
+const GET_VBITS: usize = 0x4d43_0008;
 
 /// `VALGRIND_DO_CLIENT_REQUEST_EXPR` for x86_64: `%rdx = client_request(%rax)`.
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -85,4 +87,25 @@ pub fn make_undefined(ptr: *mut u8, len: usize) {
 /// `VALGRIND_MAKE_MEM_DEFINED` over `len` bytes at `ptr`.
 pub fn make_defined(ptr: *mut u8, len: usize) {
     client_request(0, &[MAKE_MEM_DEFINED, ptr as usize, len, 0, 0, 0]);
+}
+
+/// `VALGRIND_GET_VBITS`: whether any bit of the `len` bytes at `ptr` is undefined.
+///
+/// `VALGRIND_CHECK_MEM_IS_DEFINED` would answer the same question, but it reports an error for
+/// every undefined value, and the flows count errors.
+pub fn any_undefined(ptr: *const u8, len: usize) -> bool {
+    let mut vbits = vec![0u8; len];
+    let copied = client_request(
+        0,
+        &[
+            GET_VBITS,
+            ptr as usize,
+            vbits.as_mut_ptr() as usize,
+            len,
+            0,
+            0,
+        ],
+    );
+    assert_eq!(copied, 1, "memcheck did not return validity bits");
+    vbits.iter().any(|&bits| bits != 0)
 }

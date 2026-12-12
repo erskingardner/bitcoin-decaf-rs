@@ -10,6 +10,7 @@
 #[cfg(any(feature = "musig2", feature = "frost"))]
 extern crate alloc;
 
+mod declassify;
 mod field;
 mod group;
 mod hash;

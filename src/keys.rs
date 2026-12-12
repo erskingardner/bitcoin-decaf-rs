@@ -1,3 +1,4 @@
+use crate::declassify::{Public, declassify};
 use crate::{
     Error, group, hash,
     point::Point,
@@ -93,7 +94,9 @@ impl SigningKey {
     /// crate. Use protocol-specific key separation before traffic encryption.
     pub fn ecdh(&self, peer: &VerifyingKey) -> Result<Zeroizing<[u8; 64]>, Error> {
         let shared = group::mul_secret(&self.secret, &peer.point);
-        if bool::from(shared.is_identity()) {
+        let mut identity = bool::from(shared.is_identity());
+        declassify(Public::SharedPointIsIdentity, &mut identity);
+        if identity {
             return Err(Error::InvalidPoint);
         }
         let mut encoded = shared.encode();
@@ -128,8 +131,14 @@ impl VerifyingKey {
     pub(crate) fn new(point: &Point) -> Result<Self, Error> {
         // Never retain projective coordinates from a secret multiplication
         // in a freely copyable public key or nonce. Check the encoding too.
-        let public = Self::from_bytes(&point.encode())?;
-        if !bool::from(point.ct_eq(&public.point)) {
+        let public = {
+            let mut encoded = point.encode();
+            declassify(Public::PointEncoding, &mut encoded);
+            Self::from_bytes(&encoded)?
+        };
+        let mut same = bool::from(point.ct_eq(&public.point));
+        declassify(Public::PointRoundTrip, &mut same);
+        if !same {
             return Err(Error::InvalidPoint);
         }
         Ok(public)

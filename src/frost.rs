@@ -5,6 +5,7 @@
 //! authenticate the same public package to everyone, then erase dealer secrets.
 //! Applications can instead import verifiable shares from external provisioning.
 
+use crate::declassify::{Public, declassify};
 use crate::{
     Error, PartialSignature, PublicNonce, SecretNonce, Signature, SigningKey, VerifyingKey, group,
     hash,
@@ -120,7 +121,9 @@ impl SecretShare {
     fn check(public: &PublicKeyPackage, id: u16, secret: &Scalar) -> Result<(), Error> {
         scalar::nonzero(secret)?;
         let expected = public.verifying_share(id)?;
-        if bool::from(group::mul_base(secret).ct_eq(&expected.point)) {
+        let mut matches = bool::from(group::mul_base(secret).ct_eq(&expected.point));
+        declassify(Public::ShareMatchesPackage, &mut matches);
+        if matches {
             Ok(())
         } else {
             Err(Error::KeyMismatch)

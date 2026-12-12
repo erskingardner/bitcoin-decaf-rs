@@ -1,3 +1,4 @@
+use crate::declassify::{Public, declassify};
 use crate::{
     Error, SigningKey, VerifyingKey, group, hash,
     point::Point,
@@ -44,10 +45,11 @@ impl Signature {
     // Reparse the bytes we intend to release before checking the equation.
     pub(crate) fn checked(
         r: VerifyingKey,
-        s: Scalar,
+        mut s: Scalar,
         pk: &VerifyingKey,
         msg: &[u8],
     ) -> Result<Self, Error> {
+        declassify(Public::Response, &mut s);
         let sig = Self::from_bytes(&Self { r, s }.to_bytes())?;
         pk.verify(msg, &sig)?;
         Ok(sig)

@@ -1,20 +1,36 @@
-//! Memcheck harness for the exact internal arithmetic sources. Keep the
-//! Valgrind client assembly and test-only access out of the library.
+//! Memcheck harness for the library's own source files, compiled here with a `declassify`
+//! that makes the Memcheck request. Keep the Valgrind client assembly and test-only access
+//! out of the library.
 #![allow(dead_code)]
+extern crate alloc;
 use bitcoin_decaf::Error;
 use core::hint::black_box;
+use keys::{SigningKey, VerifyingKey};
+use multiparty::{PartialSignature, PublicNonce, SecretNonce};
+use schnorr::Signature;
+mod declassify;
 #[path = "../../src/field.rs"]
 mod field;
+#[path = "../../src/frost.rs"]
+mod frost;
 #[path = "../../src/group.rs"]
 mod group;
 #[path = "../../src/hash.rs"]
 mod hash;
+#[path = "../../src/keys.rs"]
+mod keys;
+#[path = "../../src/multiparty.rs"]
+mod multiparty;
+#[path = "../../src/musig2.rs"]
+mod musig2;
 #[path = "../../src/point.rs"]
 mod point;
 #[path = "../../src/recoding.rs"]
 mod recoding;
 #[path = "../../src/scalar.rs"]
 mod scalar;
+#[path = "../../src/schnorr.rs"]
+mod schnorr;
 #[path = "../../src/table.rs"]
 mod table;
 mod valgrind;
@@ -45,6 +61,135 @@ fn check<const N: usize>(name: &str, data: [u8; 112], op: impl Fn([u8; 112]) -> 
         valgrind::error_count(),
         "secret-dependent branch or index in {name}"
     );
+}
+
+/// What a flow does to each of its secret inputs: nothing, or mark it secret for memcheck.
+type Mark = fn(&mut [u8]);
+
+fn plain(_: &mut [u8]) {}
+
+fn tainted(bytes: &mut [u8]) {
+    valgrind::make_undefined(bytes.as_mut_ptr(), bytes.len());
+}
+
+/// The caller's random number generator: a reproducible stream whose output is secret.
+struct Entropy(u8, Mark);
+
+impl rand_core::TryRng for Entropy {
+    type Error = core::convert::Infallible;
+    fn try_next_u32(&mut self) -> Result<u32, Self::Error> {
+        unreachable!()
+    }
+    fn try_next_u64(&mut self) -> Result<u64, Self::Error> {
+        unreachable!()
+    }
+    fn try_fill_bytes(&mut self, dst: &mut [u8]) -> Result<(), Self::Error> {
+        self.0 += 1;
+        dst.fill(self.0);
+        self.1(dst);
+        Ok(())
+    }
+}
+impl rand_core::TryCryptoRng for Entropy {}
+
+/// Run what a caller runs, first plainly and then with every secret input marked. Both runs
+/// must return the same bytes, and the marked one must not add a memcheck report.
+///
+/// A flow returns its public outputs as the library gave them, so one that still depends on
+/// a secret is a report when the two runs are compared. It declassifies its secret outputs.
+fn flow(name: &str, run: fn(Mark) -> Vec<u8>) {
+    let expected = run(plain);
+    let before = valgrind::error_count();
+    assert_eq!(expected, run(tainted), "{name} result");
+    assert_eq!(
+        before,
+        valgrind::error_count(),
+        "secret-dependent branch or index in {name}"
+    );
+}
+
+const MESSAGE: &[u8] = b"message";
+
+fn keys(mark: Mark) -> Vec<u8> {
+    let key = SigningKey::generate(&mut Entropy(0, mark)).unwrap();
+    let imported = SigningKey::from_bytes(&*key.to_bytes()).unwrap();
+    let mut tweak = [3; 56];
+    mark(&mut tweak);
+    let derived = [
+        imported,
+        key.add_tweak(&tweak).unwrap(),
+        key.mul_tweak(&tweak).unwrap(),
+        key.negate(),
+    ];
+    let mut out = Vec::new();
+    for key in &derived {
+        out.extend(key.verifying_key().to_bytes());
+        out.extend(public(*key.to_bytes()));
+    }
+    out.extend(key.verifying_key().add_tweak(&tweak).unwrap().to_bytes());
+    out.extend(key.verifying_key().mul_tweak(&tweak).unwrap().to_bytes());
+    out
+}
+
+fn signing(mark: Mark) -> Vec<u8> {
+    let mut rng = Entropy(0, mark);
+    let key = SigningKey::generate(&mut rng).unwrap();
+    let signature = key.sign(MESSAGE, &mut rng).unwrap();
+    let peer = SigningKey::from_bytes(&[2; 56]).unwrap().verifying_key();
+    let shared = key.ecdh(&peer).unwrap();
+    [signature.to_bytes().as_slice(), &public(*shared)].concat()
+}
+
+fn two_of_two(mark: Mark) -> Vec<u8> {
+    let mut rng = Entropy(0, mark);
+    let keys = [(); 2].map(|()| SigningKey::generate(&mut rng).unwrap());
+    let context =
+        musig2::KeyAggContext::new(&keys.each_ref().map(SigningKey::verifying_key)).unwrap();
+    let first = context.commit(0, &keys[0], MESSAGE, &mut rng).unwrap();
+    let second = context.commit(1, &keys[1], MESSAGE, &mut rng).unwrap();
+    let nonces = [first.public_nonce(), second.public_nonce()];
+    let session = musig2::Session::new(&context, &nonces, MESSAGE).unwrap();
+    let partials = [
+        session.sign(0, &keys[0], first).unwrap(),
+        session.sign(1, &keys[1], second).unwrap(),
+    ];
+    let mut out = session.aggregate(&partials).unwrap().to_bytes().to_vec();
+    for (nonce, partial) in nonces.iter().zip(partials) {
+        out.extend(nonce.to_bytes());
+        out.extend(partial.to_bytes());
+    }
+    out
+}
+
+fn two_of_three(mark: Mark) -> Vec<u8> {
+    let mut rng = Entropy(0, mark);
+    let key = SigningKey::generate(&mut rng).unwrap();
+    let (package, dealt) = frost::deal(&key, 2, 3, &mut rng).unwrap();
+    let mut out = package.fingerprint().to_vec();
+    // Each share leaves the dealer as bytes and is imported by its holder.
+    let shares: Vec<_> = dealt
+        .iter()
+        .map(|share| {
+            let bytes = share.to_bytes();
+            out.extend(public(*bytes));
+            frost::SecretShare::from_bytes(&package, share.identifier(), &*bytes).unwrap()
+        })
+        .collect();
+    let (one, three) = (&shares[0], &shares[2]);
+    let first = one.commit(MESSAGE, &mut rng).unwrap();
+    let second = three.commit(MESSAGE, &mut rng).unwrap();
+    let list = [(1, first.public_nonce()), (3, second.public_nonce())];
+    let session = frost::Session::new(&package, &list, MESSAGE).unwrap();
+    let partials = [
+        (1, session.sign(one, first).unwrap()),
+        (3, session.sign(three, second).unwrap()),
+    ];
+    out.extend(session.aggregate(&partials).unwrap().to_bytes());
+    for ((_, nonce), (_, partial)) in list.iter().zip(partials) {
+        out.extend(nonce.to_bytes());
+        out.extend(partial.to_bytes());
+    }
+    out
 }
 
 fn main() {
@@ -88,4 +233,22 @@ fn main() {
         });
     }
     println!("Passed 15 secret arithmetic checks");
+    flow("keys, tweaks and negation", keys);
+    flow("signing and key agreement", signing);
+    flow("MuSig2", two_of_two);
+    flow("FROST", two_of_three);
+    // An entry that no secret reaches is not needed. One that a secret reaches from two calls
+    // covers a place its reason was not written for.
+    let reached = declassify::reached();
+    assert!(
+        reached
+            .iter()
+            .map(|(entry, _)| entry)
+            .eq(declassify::ENTRIES),
+        "the declassification list is not the calls that a secret reached: {reached:?}"
+    );
+    println!(
+        "Passed 4 public API flows, declassifying at {} listed calls",
+        reached.len()
+    );
 }

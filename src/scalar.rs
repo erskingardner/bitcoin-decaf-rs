@@ -5,6 +5,7 @@
 //! write into storage the caller owns, a function that returns one returns a copy of its own
 //! storage, and what the bignum library returns by value is bound to a local and wiped there.
 use crate::Error;
+use crate::declassify::{Public, declassify};
 use crypto_bigint::{U448, const_monty_params, modular::ConstMontyForm};
 use rand_core::TryCryptoRng;
 use subtle::ConstantTimeEq;
@@ -45,7 +46,9 @@ fn load(bytes: &[u8], out: &mut Scalar) {
 pub fn parse(input: &[u8], out: &mut Scalar) -> Result<(), Error> {
     let input: &[u8; 56] = input.try_into().map_err(|_| Error::InvalidScalar)?;
     load(input, out);
-    if bool::from(secret_bytes(out).ct_eq(input)) {
+    let mut canonical = bool::from(secret_bytes(out).ct_eq(input));
+    declassify(Public::ScalarIsCanonical, &mut canonical);
+    if canonical {
         Ok(())
     } else {
         Err(Error::InvalidScalar)
@@ -53,11 +56,11 @@ pub fn parse(input: &[u8], out: &mut Scalar) -> Result<(), Error> {
 }
 
 pub fn nonzero(k: &Scalar) -> Result<(), Error> {
-    if *k == Scalar::ZERO {
-        Err(Error::ZeroScalar)
-    } else {
-        Ok(())
-    }
+    // The integers are compared. `==` on the scalar type is derived, and without the optimizer
+    // it branches on this bit before the bit is marked.
+    let mut zero = k.as_montgomery() == Scalar::ZERO.as_montgomery();
+    declassify(Public::ScalarIsZero, &mut zero);
+    if zero { Err(Error::ZeroScalar) } else { Ok(()) }
 }
 
 pub fn reduce(wide: &[u8; 112]) -> Zeroizing<Scalar> {

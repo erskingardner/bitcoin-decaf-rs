@@ -1,5 +1,6 @@
 //! Shared two-nonce machinery. The protocol modules supply distinct domain tags
 //! and bind the signer's role, key context and message before round one.
+use crate::declassify::{Public, declassify};
 use crate::{
     Error, VerifyingKey, group, hash,
     scalar::{self, Scalar},
@@ -110,7 +111,8 @@ impl SecretNonce {
         let mut share = Zeroizing::new(terms.weight);
         scalar::mul_assign(&mut share, secret);
         scalar::add_assign(&mut z, &share);
-        let partial = PartialSignature(*z);
+        let mut partial = PartialSignature(*z);
+        declassify(Public::PartialResponse, &mut partial);
         terms.verify(&partial)?;
         Ok(partial)
     }
