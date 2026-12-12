@@ -175,14 +175,20 @@ fn methods(file: &Path) -> Methods {
             Item::Impl(i) => {
                 let ty = tokens(&i.self_ty);
                 for method in i.items {
-                    if let ImplItem::Fn(f) = method {
-                        let key = format!("{ty}.{}", f.sig.ident);
-                        assert!(
-                            methods
-                                .insert(key, (tokens(f.sig.inputs), f.block))
-                                .is_none()
-                        );
-                    }
+                    let (name, args, block) = match method {
+                        ImplItem::Fn(f) => (f.sig.ident, tokens(f.sig.inputs), f.block),
+                        // Check associated constants as zero-argument expressions.
+                        ImplItem::Const(c) => {
+                            let value = c.expr;
+                            (c.ident, String::new(), syn::parse_quote!({ #value }))
+                        }
+                        _ => continue,
+                    };
+                    assert!(
+                        methods
+                            .insert(format!("{ty}.{name}"), (args, block))
+                            .is_none()
+                    );
                 }
             }
             Item::Fn(f) => {

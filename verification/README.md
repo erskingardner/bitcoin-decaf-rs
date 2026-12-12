@@ -20,9 +20,11 @@ These checks run outside the library's dependency graph. Each tool establishes a
 
 ## How Rust connects to Lean
 
-The [limb translator](limbs.py) locates `fiat-crypto` with locked Cargo metadata and checks the SHA-256 digest of each P448 source file. It reads a restricted grammar of straight-line unsigned operations and rejects unknown statements. For radix B = 2^28 or 2^56, tight limbs lie in [0, B] and loose limbs in [0, 3B], including the endpoints. Each instruction produces a bounded integer. Lean checks the bounds, the shift and mask identities and a polynomial identity for the full result in `ZMod P448`. Python proposes a divisibility witness. Lean verifies it and substitutes the actual carry quotients.
+The [limb translator](limbs.py) locates `fiat-crypto` with locked Cargo metadata and checks the SHA-256 digest of each P448 source file. This independently checks the exact Rust routines shipped by the locked dependency against the bounds the crate relies on. It reads a restricted grammar of straight-line unsigned operations and rejects unknown statements. For radix B = 2^28 or 2^56, tight limbs lie in [0, B] and loose limbs in [0, 3B], including the endpoints. Each instruction produces a bounded integer. Lean checks the bounds, the shift and mask identities and a polynomial identity for the full result in `ZMod P448`. Python proposes a divisibility witness. Lean verifies it and substitutes the actual carry quotients.
 
 The [Rust extractor](extract/src/main.rs) reads selected functions in [field.rs](../src/field.rs) and [point.rs](../src/point.rs) using `syn`. It translates the expressions into field operations and propositions. The [wrapper checks](extract/src/guards.rs) compare the parameters and bodies of the field helpers to reviewed syntax. The point proofs start after canonical input parsing and end before byte serialization. The [parameter checks](parameters.py) separately validate the concrete constants behind the field hypotheses.
+
+The mixed-addition theorem assumes the cached affine values are `xpy = x + y` and `dt = d·x·y`. Extraction does not cover the affine table constructors, identity, negation or selection. The doubling proof covers one step and leaves the `double_n` loop outside its scope.
 
 Both translators are trusted. They operate on source syntax, without Rust name resolution, macro expansion or compiler semantics. The wrapper checks detect source changes but do not formally compose the individual backend theorems. Lean does not import Kani, Tamarin or PARI/GP results. There is no proof of the complete Decaf quotient group law, SHAKE, protocol unforgeability, the compiler or constant-time machine code. The custom protocols still need independent design review.
 
@@ -45,7 +47,7 @@ RUSTUP_TOOLCHAIN=stable python3 -I verification/proofs.py
 
 The [driver](proofs.py) checks that regeneration matches `Rust.lean` byte for byte, builds the package and generates the backend proofs in `verification/lean/.lake/build/refinement/`. Running `lake build` alone skips regeneration and the backend proofs. The driver treats warnings as errors and checks each expected theorem with `#print axioms`. Only `propext`, `Quot.sound` and `Classical.choice` are allowed.
 
-Two negative controls change the Rust addition sign and decoder parity in a temporary copy. Lean must fail at the corresponding proofs after re-extraction. On each backend the limb translator must reject a wrong operand and an overflowing operation for the expected reasons. Separate controls bypass the translator and require Lean to reject a stale certificate and an impossible bound.
+The extractor must reject changes to `Fe::ONE` and the byte order of `Fe::from_u64` before it treats those expressions as field numerals. Two further controls change the Rust addition sign and decoder parity in a temporary copy. Lean must fail at the corresponding proofs after re-extraction. On each backend the limb translator must reject a wrong operand and an overflowing operation for the expected reasons. Separate controls bypass the translator and require Lean to reject a stale certificate and an impossible bound.
 
 To review a formula change, compare the extracted definitions before updating the checked-in file and replaying the proofs.
 

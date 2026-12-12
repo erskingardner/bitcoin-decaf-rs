@@ -11,6 +11,17 @@ pub fn check(fe: &Methods) {
             assert_eq!(tokens(body), tokens(expected), "{} field boundary", $name);
         }};
     }
+    require_body!("Fe.ONE", (), { Self::from_u64(1) });
+    require_body!("Fe.from_u64", (v: u64), {
+        let mut b = [0u8; 56];
+        let le = v.to_le_bytes();
+        let mut i = 0;
+        while i < 8 {
+            b[i] = le[i];
+            i += 1;
+        }
+        Self::from_bytes_unchecked(&b)
+    });
     require_body!("relax", (a: &Tight), {
         let mut out = Loose([0; LIMBS]);
         fiat_p448_relax(&mut out, a);

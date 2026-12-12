@@ -33,10 +33,10 @@ def check_axioms(output, expected):
     print(f"Checked axiom dependencies ({len(checked)})", flush=True)
 
 
-def extract(src):
+def extract(src, *, stderr=None):
     manifest = directory.parent / "extract/Cargo.toml"
     return subprocess.check_output(["cargo", "run", "--quiet", "--locked", "--manifest-path",
-                                    str(manifest), "--", str(src)])
+                                    str(manifest), "--", str(src)], stderr=stderr)
 
 
 def build():
@@ -75,6 +75,31 @@ def check_program(program, names, name):
     if run.returncode:
         raise SystemExit((run.stdout + run.stderr)[:4000] or f"Lean failed for {name}")
     check_axioms(run.stdout, set(names))
+
+
+def check_field_constants():
+    # These literals become field numerals in Lean. Reject changes to their
+    # Rust definitions before the translation can hide the difference.
+    src = directory.parents[1] / "src"
+    field = (src / "field.rs").read_text()
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        (tmp / "point.rs").write_bytes((src / "point.rs").read_bytes())
+        for before, after, name in [
+            ("Self::from_u64(1)", "Self::from_u64(2)", "Fe.ONE"),
+            ("v.to_le_bytes()", "v.to_be_bytes()", "Fe.from_u64"),
+        ]:
+            if field.count(before) != 1:
+                raise SystemExit(f"Review mutation site for {name}")
+            (tmp / "field.rs").write_text(field.replace(before, after))
+            try:
+                extract(tmp, stderr=subprocess.PIPE)
+            except subprocess.CalledProcessError as error:
+                if f"{name} field boundary".encode() not in error.stderr:
+                    raise
+            else:
+                raise SystemExit(f"Extractor accepted a changed {name}")
+    print("Rejected changed field one and reversed small-integer encoding", flush=True)
 
 
 def check_controls():
@@ -164,5 +189,6 @@ def check_limbs():
 
 if __name__ == "__main__":
     build()
+    check_field_constants()
     check_controls()
     check_limbs()
