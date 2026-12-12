@@ -32,7 +32,7 @@ cargo run --locked --release --example cooperative
 
 - The table script derives all affine entries by repeated addition of the RFC generator. Rust checks the compiled table against its own repeated additions. Unit tests compare fixed-base, arbitrary-base and public multiplication at edge cases and deterministic scalar samples.
 - The affine reference checks the original signatures. The additional Python generator computes group keys and bound nonces from known discrete logs, checks final signatures with the affine verifier and records intermediate values. The code paths differ, but both implementations share a draft. Agreement cannot rule out a shared specification error.
-- The isolated differential test compares wide scalar reduction, point multiplication, tweaking and decoding against RustCrypto `ed448-goldilocks` over 256 reproducible cases. The isolated verifier separately reconstructs the challenge and checks the compressed group equation for all 21 Schnorr vectors. The two implementations share SHAKE and some lower-level dependencies. It does not validate the new protocol design.
+- The isolated differential test compares wide scalar reduction, point multiplication, tweaking and decoding against RustCrypto `ed448-goldilocks` over 256 reproducible cases. The isolated verifier separately reconstructs the challenge and checks the compressed group equation for all 21 Schnorr vectors. The fuzz oracle described below reproduces the six signing vectors and the aggregate keys, package digests and signatures of the Python transcripts. The two implementations share SHAKE and some lower-level dependencies. It does not validate the new protocol design.
 - The integration suite exercises malformed inputs, every bit flip of one signature, cancelling errors in a batch, RNG failures, swapped sessions, incorrect participants, changed shares and every subset for thresholds two through five with five participants. Compile-fail examples exercise one-use nonce ownership.
 - [Machine-checked properties and mutation controls](../verification/README.md) complement these comparisons.
 - The differential oracle and fuzzer, Valgrind harness and [Rust-to-Lean extractor](../verification/extract/Cargo.toml) use separate manifests. Check all four Cargo lockfiles when changing dependencies. The [limb translator](../verification/limbs.py) also pins the two Fiat source modules by SHA-256. Consumers resolving their own dependency versions should repeat the checks.
@@ -49,15 +49,17 @@ scripts/ctgrind.sh
 scripts/fuzz-smoke.sh 60
 ```
 
-The WASI runner uses Node with WASI preview 1. The bare-metal checks only compile. The fuzzer uses nightly Rust and cargo-fuzz. Its first argument specifies seconds per target. Optional remaining arguments select individual targets. Seeds come from the original CSV and small session headers.
+The WASI runner uses Node with WASI preview 1. The bare-metal checks only compile. The fuzzer uses nightly Rust and cargo-fuzz. Its first argument specifies seconds per target. Optional remaining arguments select individual targets. Seeds come from the original CSV, small session headers, encodings above the field prime and batches with opposite errors on each pair of positions.
 
 | Target | Checked behavior |
 | --- | --- |
-| `wire` | Round-trip accepted wire encodings and compare Schnorr verification decisions with the RustCrypto-based verifier. |
-| `sign` | Sign arbitrary messages, verify with both implementations and check the doubled key. |
-| `musig2` | Exercise duplicate keys, additive tweaks, altered partials and independent final verification. |
-| `frost` | Vary the threshold, subset and roster. Check wrong shares, repeated identifiers, bad partials and independent final verification. |
+| `wire` | Compare each parser's decision to accept or reject with the RustCrypto decoders. Round-trip accepted wire encodings and compare Schnorr verification decisions with the RustCrypto-based verifier. |
+| `sign` | Sign arbitrary messages, compare each signature with the oracle's and check the doubled key. |
+| `musig2` | Exercise duplicate keys, additive tweaks and altered partials. Compare the aggregate key and the signature with the oracle's. |
+| `frost` | Vary the threshold, subset and roster. Check wrong shares, repeated identifiers and bad partials. Compare the package digest and the signature with the oracle's. |
 | `batch` | Compare randomized batches of up to thirteen entries with individual verification across multiple four-item passes. |
+
+The oracle is a second computation of the [protocol definitions](PROTOCOLS.md) in the [fuzz support library](../fuzz/src/lib.rs). It uses RustCrypto arithmetic and takes only the secrets and the random bytes each party draws, so a library that signs consistently but departs from the definitions no longer passes. It shares SHAKE with the library.
 
 The fuzz RNG is deterministic for reproducibility. The protocol targets use small groups and deliberately exercise valid sessions before mutations. They cannot establish bounds on failure probability. Save failures from `fuzz/artifacts/<target>/` and replay with `cargo +nightly fuzz run <target> <file>`. The manual workflow prints failing inputs in base64. Reduce confirmed failures to deterministic regression tests before changing the implementation.
 

@@ -25,14 +25,20 @@ fuzz_target!(|input: &[u8]| {
             .collect::<Vec<_>>(),
     )
     .unwrap();
-    for _ in 0..((flags >> 3) & 3) {
-        ctx.add_tweak(&*SigningKey::generate(&mut random).unwrap().to_bytes())
-            .unwrap();
+    let tweaks: Vec<_> = (0..((flags >> 3) & 3))
+        .map(|_| *SigningKey::generate(&mut random).unwrap().to_bytes())
+        .collect();
+    for tweak in &tweaks {
+        ctx.add_tweak(tweak).unwrap();
     }
+    let mut drawn = Vec::new();
     let secret: Vec<_> = keys
         .iter()
         .enumerate()
-        .map(|(i, k)| ctx.commit(i, k, rest, &mut random).unwrap())
+        .map(|(i, k)| {
+            drawn.push(random.peek());
+            ctx.commit(i, k, rest, &mut random).unwrap()
+        })
         .collect();
     let public: Vec<_> = secret
         .iter()
@@ -46,12 +52,12 @@ fuzz_target!(|input: &[u8]| {
         .map(|(slot, n)| session.sign(slot, &keys[slot], n).unwrap())
         .collect();
     let sig = session.aggregate(&partials).unwrap();
+    let secrets: Vec<_> = keys.iter().map(|k| *k.to_bytes()).collect();
+    assert_eq!(
+        (ctx.verifying_key().to_bytes(), sig.to_bytes()),
+        bitcoin_decaf_fuzz::musig2(&secrets, &tweaks, &drawn, rest)
+    );
     ctx.verifying_key().verify(rest, &sig).unwrap();
-    assert!(bitcoin_decaf_fuzz::verify(
-        &ctx.verifying_key().to_bytes(),
-        rest,
-        &sig.to_bytes()
-    ));
     let mut wire = partials[i].to_bytes();
     wire[usize::from(*flags) % 55] ^= 1 << (selector % 8);
     if let Ok(altered) = PartialSignature::from_bytes(&wire) {

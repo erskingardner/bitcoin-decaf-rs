@@ -14,6 +14,8 @@ fuzz_target!(|input: &[u8]| {
     let n = 2 + u16::from(size % 5);
     let t = 2 + u16::from(*threshold) % (n - 1);
     let key = SigningKey::generate(&mut random).unwrap();
+    // The dealer draws 112 bytes for each of its t - 1 <= 5 random coefficients.
+    let dealer: [u8; 5 * 112] = random.peek();
     let (pkg, shares) = deal(&key, t, n, &mut random).unwrap();
     let i = usize::from(*mode) % shares.len();
     let wrong = shares[(i + 1) % shares.len()].identifier();
@@ -27,9 +29,13 @@ fuzz_target!(|input: &[u8]| {
         .filter(|(j, _)| mask & (1 << j) != 0)
         .map(|(_, s)| s)
         .collect();
+    let mut drawn = Vec::new();
     let secrets: Vec<_> = chosen
         .iter()
-        .map(|s| s.commit(msg, &mut random).unwrap())
+        .map(|s| {
+            drawn.push((s.identifier(), random.peek()));
+            s.commit(msg, &mut random).unwrap()
+        })
         .collect();
     let mut list: Vec<_> = chosen
         .iter()
@@ -59,12 +65,17 @@ fuzz_target!(|input: &[u8]| {
         .map(|(s, n)| (s.identifier(), session.sign(s, n).unwrap()))
         .collect();
     let sig = session.aggregate(&parts).unwrap();
+    assert_eq!(
+        (pkg.fingerprint(), sig.to_bytes()),
+        bitcoin_decaf_fuzz::frost(
+            &key.to_bytes(),
+            &dealer.as_chunks().0[..usize::from(t) - 1],
+            n,
+            &drawn,
+            msg
+        )
+    );
     key.verifying_key().verify(msg, &sig).unwrap();
-    assert!(bitcoin_decaf_fuzz::verify(
-        &key.verifying_key().to_bytes(),
-        msg,
-        &sig.to_bytes()
-    ));
     parts[slot].1 = parts[next].1;
     assert_eq!(
         session.aggregate(&parts),
