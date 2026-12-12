@@ -120,7 +120,7 @@ pub struct Session<'a> {
 }
 
 impl<'a> Session<'a> {
-    /// Reject repeated nonce pairs and recompute both components locally.
+    /// Recompute both components locally.
     /// Abort on identity R.
     pub fn new(
         keys: &'a KeyAggContext,
@@ -130,7 +130,6 @@ impl<'a> Session<'a> {
         if nonces.len() != keys.keys.len() {
             return Err(Error::InvalidCount);
         }
-        PublicNonce::check_distinct(nonces.iter())?;
         let mut d = Point::IDENTITY;
         let mut e = Point::IDENTITY;
         for nonce in nonces {

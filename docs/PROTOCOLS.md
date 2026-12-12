@@ -42,7 +42,7 @@ E_i = eG
 
 The suffixes are single hex bytes. Reject zero nonces. Send `D_i || E_i` in round one, retaining `d,e,C` in one-use state. A signer must match its key, context and both commitments against its own slot before releasing a response. Round two consumes that state, including on error. Reusing the same random input in the same context repeats the nonce pair. The API cannot detect RNG rollback.
 
-Before round two, reject any repeated 112-byte public nonce pair in the session, including pairs in distinct slots for the same key. This check is local to one list. It cannot detect reuse across attempts or protect against rollback.
+A session may repeat a public nonce pair. A pair carries no proof that its sender knows the secret nonces, so comparing pairs cannot show that slots are independent. A participant that copies another's pair still needs a response that verifies in its own slot. Under a different MuSig2 key or FROST identifier, producing one takes secrets the copier does not hold, so its response fails verification at its own position. MuSig2 slots with the same key accept the same pair and the same response: repeated slots are not independent approvals, and a verified response does not prove that its slot's key holder took part.
 
 Each round-two message is a canonical 56-byte scalar `S(z_i)`. A signer checks its own response. The aggregator verifies every response against its expected slot and verifies the final signature. Abort on identity aggregate `R`. Restart with fresh randomness if any step fails. Transport authenticates the protocol version, group, session, senders and message. Slot and participant identifiers travel outside the nonce and partial-signature encodings.
 

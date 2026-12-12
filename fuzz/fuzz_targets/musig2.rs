@@ -34,19 +34,11 @@ fuzz_target!(|input: &[u8]| {
         .enumerate()
         .map(|(i, k)| ctx.commit(i, k, rest, &mut random).unwrap())
         .collect();
-    let mut public: Vec<_> = secret
+    let public: Vec<_> = secret
         .iter()
         .map(|s| PublicNonce::from_bytes(&s.public_nonce().to_bytes()).unwrap())
         .collect();
     let i = usize::from(*selector) % count;
-    let j = (i + 1) % count;
-    let original = public[i];
-    public[i] = public[j];
-    assert!(matches!(
-        Session::new(&ctx, &public, rest),
-        Err(Error::InvalidNonce)
-    ));
-    public[i] = original;
     let session = Session::new(&ctx, &public, rest).unwrap();
     let mut partials: Vec<_> = secret
         .into_iter()

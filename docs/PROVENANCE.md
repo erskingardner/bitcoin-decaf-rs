@@ -55,7 +55,7 @@ The WASI runner uses Node with WASI preview 1. The bare-metal checks only compil
 | --- | --- |
 | `wire` | Round-trip accepted wire encodings and compare Schnorr verification decisions with the RustCrypto-based verifier. |
 | `sign` | Sign arbitrary messages, verify with both implementations and check the doubled key. |
-| `musig2` | Exercise duplicate keys, additive tweaks, repeated nonce rejection, altered partials and independent final verification. |
+| `musig2` | Exercise duplicate keys, additive tweaks, altered partials and independent final verification. |
 | `frost` | Vary the threshold, subset and roster. Check wrong shares, repeated identifiers, bad partials and independent final verification. |
 | `batch` | Compare randomized batches of up to thirteen entries with individual verification across multiple four-item passes. |
 
