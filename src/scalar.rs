@@ -1,9 +1,14 @@
 //! Scalars modulo the prime order in RFC 9496 section 5.
+//!
+//! A secret stays in `Zeroizing` storage, which wipes it where it is dropped. A move drops
+//! nothing and leaves the bytes behind, so secrets are not moved. Helpers borrow a secret or
+//! write into storage the caller owns, a function that returns one returns a copy of its own
+//! storage, and what the bignum library returns by value is bound to a local and wiped there.
 use crate::Error;
 use crypto_bigint::{U448, const_monty_params, modular::ConstMontyForm};
 use rand_core::TryCryptoRng;
 use subtle::ConstantTimeEq;
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 const_monty_params!(
     Order,
@@ -12,46 +17,85 @@ const_monty_params!(
 );
 pub type Scalar = ConstMontyForm<Order, { U448::LIMBS }>;
 
+/// The encoding of a public scalar.
 pub fn bytes(k: &Scalar) -> [u8; 56] {
-    let mut out = [0; 56];
-    out.copy_from_slice(Zeroizing::new(k.retrieve()).to_le_bytes().as_slice());
-    out
+    *secret_bytes(k)
+}
+
+pub fn secret_bytes(k: &Scalar) -> Zeroizing<[u8; 56]> {
+    let mut canonical = k.retrieve();
+    let mut encoded = canonical.to_le_bytes();
+    let mut out = Zeroizing::new([0; 56]);
+    out.copy_from_slice(&encoded);
+    canonical.zeroize();
+    encoded.zeroize();
+    out.clone()
+}
+
+/// The integer in `bytes`, reduced.
+fn load(bytes: &[u8], out: &mut Scalar) {
+    let mut integer = U448::from_le_slice(bytes);
+    let mut k = Scalar::new(&integer);
+    *out = k;
+    integer.zeroize();
+    k.zeroize();
 }
 
 /// Only hashes and fresh random material are reduced. Wire inputs must round trip.
-pub fn parse(input: &[u8]) -> Result<Scalar, Error> {
+pub fn parse(input: &[u8], out: &mut Scalar) -> Result<(), Error> {
     let input: &[u8; 56] = input.try_into().map_err(|_| Error::InvalidScalar)?;
-    let k = Zeroizing::new(Scalar::new(&Zeroizing::new(U448::from_le_slice(input))));
-    let canonical = Zeroizing::new(bytes(&k));
-    if bool::from(canonical.ct_eq(input)) {
-        Ok(*k)
+    load(input, out);
+    if bool::from(secret_bytes(out).ct_eq(input)) {
+        Ok(())
     } else {
         Err(Error::InvalidScalar)
     }
 }
 
-pub fn nonzero(k: Scalar) -> Result<Zeroizing<Scalar>, Error> {
-    let k = Zeroizing::new(k);
+pub fn nonzero(k: &Scalar) -> Result<(), Error> {
     if *k == Scalar::ZERO {
         Err(Error::ZeroScalar)
     } else {
-        Ok(k)
+        Ok(())
     }
 }
 
-pub fn reduce(wide: &[u8; 112]) -> Scalar {
+pub fn reduce(wide: &[u8; 112]) -> Zeroizing<Scalar> {
     // Radix = 2^448 mod l. Montgomery ONE stores that integer on both word sizes.
     const RADIX: Scalar = Scalar::new(Scalar::ONE.as_montgomery());
-    let lo = Zeroizing::new(U448::from_le_slice(&wide[..56]));
-    let hi = Zeroizing::new(U448::from_le_slice(&wide[56..]));
-    Scalar::new(&lo) + Scalar::new(&hi) * RADIX
+    let mut lo = Zeroizing::new(Scalar::ZERO);
+    let mut hi = Zeroizing::new(Scalar::ZERO);
+    load(&wide[..56], &mut lo);
+    load(&wide[56..], &mut hi);
+    mul_assign(&mut hi, &RADIX);
+    add_assign(&mut hi, &lo);
+    hi.clone()
 }
 
-pub fn random(rng: &mut impl TryCryptoRng) -> Result<Zeroizing<Scalar>, Error> {
+pub fn random(rng: &mut impl TryCryptoRng, out: &mut Scalar) -> Result<(), Error> {
     let mut wide = Zeroizing::new([0; 112]);
     rng.try_fill_bytes(&mut *wide)
         .map_err(|_| Error::Randomness)?;
-    nonzero(reduce(&wide))
+    *out = *reduce(&wide);
+    nonzero(out)
+}
+
+pub fn add_assign(acc: &mut Scalar, b: &Scalar) {
+    let mut sum = Scalar::add(acc, b);
+    *acc = sum;
+    sum.zeroize();
+}
+
+pub fn mul_assign(acc: &mut Scalar, b: &Scalar) {
+    let mut product = Scalar::mul(acc, b);
+    *acc = product;
+    product.zeroize();
+}
+
+pub fn negate(k: &mut Scalar) {
+    let mut negated = Scalar::neg(k);
+    *k = negated;
+    negated.zeroize();
 }
 
 #[cfg(feature = "frost")]

@@ -13,7 +13,7 @@ use crate::{
     scalar::{self, Scalar, from_id},
     schnorr,
 };
-use alloc::vec::Vec;
+use alloc::{vec, vec::Vec};
 use rand_core::TryCryptoRng;
 use shake::Update;
 use zeroize::{ZeroizeOnDrop, Zeroizing};
@@ -86,7 +86,7 @@ impl PublicKeyPackage {
             power *= x;
             sum = sum.add(&group::mul_vartime(power, c.point));
         }
-        VerifyingKey::new(sum)
+        VerifyingKey::new(&sum)
     }
 }
 
@@ -106,23 +106,25 @@ impl core::fmt::Debug for SecretShare {
 impl SecretShare {
     /// Import a canonical nonzero scalar and check it against the authenticated package.
     pub fn from_bytes(public: &PublicKeyPackage, id: u16, input: &[u8]) -> Result<Self, Error> {
-        Self::checked(public, id, scalar::nonzero(scalar::parse(input)?)?)
-    }
-
-    fn checked(
-        public: &PublicKeyPackage,
-        id: u16,
-        secret: Zeroizing<Scalar>,
-    ) -> Result<Self, Error> {
-        let expected = public.verifying_share(id)?;
-        if !bool::from(group::mul_base(&secret).ct_eq(&expected.point)) {
-            return Err(Error::KeyMismatch);
-        }
+        let mut secret = Zeroizing::new(Scalar::ZERO);
+        scalar::parse(input, &mut secret)?;
+        Self::check(public, id, &secret)?;
         Ok(Self {
             id,
-            secret,
+            secret: secret.clone(),
             package: public.fingerprint,
         })
+    }
+
+    // The share is checked where it lies. Taking it by value would move it.
+    fn check(public: &PublicKeyPackage, id: u16, secret: &Scalar) -> Result<(), Error> {
+        scalar::nonzero(secret)?;
+        let expected = public.verifying_share(id)?;
+        if bool::from(group::mul_base(secret).ct_eq(&expected.point)) {
+            Ok(())
+        } else {
+            Err(Error::KeyMismatch)
+        }
     }
 
     /// The participant identifier, starting at one.
@@ -132,11 +134,11 @@ impl SecretShare {
 
     /// Export the secret scalar. Send the identifier separately and protect both in transit.
     pub fn to_bytes(&self) -> Zeroizing<[u8; 56]> {
-        Zeroizing::new(scalar::bytes(&self.secret))
+        scalar::secret_bytes(&self.secret)
     }
 
     fn context(&self, msg: &[u8]) -> [u8; 64] {
-        hash::hash(
+        *hash::hash(
             b"FROST-Decaf448/v1/context",
             &[&self.package, &self.id.to_le_bytes(), msg],
         )
@@ -167,27 +169,32 @@ pub fn deal(
     if threshold < 2 || threshold > n {
         return Err(Error::InvalidCount);
     }
-    let mut coefficients = Vec::with_capacity(usize::from(threshold));
-    coefficients.push(Zeroizing::new(*key.secret));
-    for _ in 1..threshold {
-        coefficients.push(scalar::random(rng)?);
+    // Coefficients and shares are computed in the storage that keeps them. Pushing a
+    // finished value would move it through this frame.
+    let mut coefficients = vec![Zeroizing::new(Scalar::ZERO); usize::from(threshold)];
+    *coefficients[0] = *key.secret;
+    for a in &mut coefficients[1..] {
+        scalar::random(rng, a)?;
     }
     let commitments = coefficients
         .iter()
-        .map(|a| VerifyingKey::new(group::mul_base(a)))
+        .map(|a| VerifyingKey::new(&group::mul_base(a)))
         .collect::<Result<Vec<_>, _>>()?;
     let public = PublicKeyPackage::from_commitments(n, &commitments)?;
-    let mut shares = Vec::with_capacity(usize::from(n));
-    for id in 1..=n {
-        let x = from_id(id);
-        let mut y = Zeroizing::new(Scalar::ZERO);
+    let mut shares: Vec<_> = (1..=n)
+        .map(|id| SecretShare {
+            id,
+            secret: Zeroizing::new(Scalar::ZERO),
+            package: public.fingerprint,
+        })
+        .collect();
+    for share in &mut shares {
+        let x = from_id(share.id);
         for a in coefficients.iter().rev() {
-            *y = *y * x + **a;
+            scalar::mul_assign(&mut share.secret, &x);
+            scalar::add_assign(&mut share.secret, a);
         }
-        if *y == Scalar::ZERO {
-            return Err(Error::ZeroScalar);
-        }
-        shares.push(SecretShare::checked(&public, id, y)?);
+        SecretShare::check(&public, share.id, &share.secret)?;
     }
     Ok((public, shares))
 }
@@ -238,12 +245,12 @@ impl<'a> Session<'a> {
             h.update(&nonce.to_bytes());
         }
         let commitments = hash::finish::<64>(h);
-        let message = hash::hash::<64>(b"FROST-Decaf448/v1/message", &[msg]);
+        let message = *hash::hash::<64>(b"FROST-Decaf448/v1/message", &[msg]);
         let pk = public.verifying_key();
         let mut signers = Vec::with_capacity(list.len());
         let mut sum = Point::IDENTITY;
         for &(id, nonce) in list {
-            let binding = hash::scalar(
+            let binding = *hash::scalar(
                 b"FROST-Decaf448/v1/binding",
                 &[
                     &pk.bytes,
@@ -269,7 +276,7 @@ impl<'a> Session<'a> {
                 },
             ));
         }
-        let r = VerifyingKey::new(sum).map_err(|_| Error::InvalidNonce)?;
+        let r = VerifyingKey::new(&sum).map_err(|_| Error::InvalidNonce)?;
         let challenge = schnorr::challenge(&r.bytes, &pk, msg);
         for (_, terms) in &mut signers {
             terms.weight *= challenge;

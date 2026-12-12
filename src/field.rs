@@ -231,4 +231,12 @@ mod tests {
         p[0] = 0xfe;
         assert!(Fe::from_bytes_canonical(&p).is_some());
     }
+
+    #[test]
+    fn zeroize_clears_every_limb() {
+        let mut x = Fe::from_bytes_unchecked(&[0xa5; 56]);
+        assert!(x.0.0.iter().all(|&limb| limb != 0));
+        zeroize::Zeroize::zeroize(&mut x);
+        assert_eq!(x.0.0, [0; LIMBS]);
+    }
 }

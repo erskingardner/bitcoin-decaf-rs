@@ -417,4 +417,14 @@ mod tests {
             assert!(Point::decode(&hex56(bad)).is_none(), "invalid encoding {i}");
         }
     }
+
+    #[test]
+    fn zeroize_clears_every_coordinate() {
+        // 2G: no coordinate is zero, so a coordinate the wipe skips stays visible.
+        let mut p = Point::decode(&GENERATOR_BYTES).unwrap().double();
+        let zeros = |p: &Point| [p.x, p.y, p.z, p.t].map(|c| bool::from(c.is_zero()));
+        assert_eq!(zeros(&p), [false; 4]);
+        zeroize::Zeroize::zeroize(&mut p);
+        assert_eq!(zeros(&p), [true; 4]);
+    }
 }

@@ -77,9 +77,14 @@ fn main() {
             let d = scalar::reduce(&b);
             let k = hash::scalar(b"first", &[&b]);
             let t = hash::scalar(b"second", &[&b]);
-            scalar::bytes(
-                &(k + t * hash::scalar(b"public", &[]) + hash::scalar(b"challenge", &[]) * d),
-            )
+            // k + t * public + challenge * d, with the library's in-place steps.
+            let mut z = hash::scalar(b"public", &[]);
+            scalar::mul_assign(&mut z, &t);
+            scalar::add_assign(&mut z, &k);
+            let mut share = hash::scalar(b"challenge", &[]);
+            scalar::mul_assign(&mut share, &d);
+            scalar::add_assign(&mut z, &share);
+            scalar::bytes(&z)
         });
     }
     println!("Passed 15 secret arithmetic checks");

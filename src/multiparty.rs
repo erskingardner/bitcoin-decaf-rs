@@ -4,6 +4,7 @@ use crate::{
     Error, VerifyingKey, group, hash,
     scalar::{self, Scalar},
 };
+use alloc::boxed::Box;
 use rand_core::TryCryptoRng;
 use zeroize::{ZeroizeOnDrop, Zeroizing};
 
@@ -47,8 +48,9 @@ impl PublicNonce {
 /// fn copy(n: &SecretNonce) -> SecretNonce { (*n).clone() }
 /// ```
 pub struct SecretNonce {
-    first: Zeroizing<Scalar>,
-    second: Zeroizing<Scalar>,
+    // On the heap, because this value is handed over by value: a move then copies a pointer.
+    // Stored inline, each move would leave both scalars behind in a frame nothing can wipe.
+    pair: Box<Zeroizing<[Scalar; 2]>>,
     context: [u8; 64],
     public: PublicNonce,
 }
@@ -70,17 +72,18 @@ impl SecretNonce {
         let mut random = Zeroizing::new([0; 64]);
         rng.try_fill_bytes(&mut *random)
             .map_err(|_| Error::Randomness)?;
-        let key = Zeroizing::new(scalar::bytes(secret));
-        let derive = |i| scalar::nonzero(hash::scalar(tag, &[&*random, &*key, &context, &[i]]));
-        let first = derive(0)?;
-        let second = derive(1)?;
+        let key = scalar::secret_bytes(secret);
+        let mut pair = Box::new(Zeroizing::new([Scalar::ZERO; 2]));
+        for (i, k) in (0..).zip(pair.iter_mut()) {
+            *k = *hash::scalar(tag, &[&*random, &*key, &context, &[i]]);
+            scalar::nonzero(k)?;
+        }
         let public = PublicNonce {
-            first: VerifyingKey::new(group::mul_base(&first))?,
-            second: VerifyingKey::new(group::mul_base(&second))?,
+            first: VerifyingKey::new(&group::mul_base(&pair[0]))?,
+            second: VerifyingKey::new(&group::mul_base(&pair[1]))?,
         };
         Ok(Self {
-            first,
-            second,
+            pair,
             context,
             public,
         })
@@ -100,8 +103,14 @@ impl SecretNonce {
         if self.context != context || self.public != terms.nonce {
             return Err(Error::InvalidNonce);
         }
-        let z = *self.first + terms.binding * *self.second + terms.weight * secret;
-        let partial = PartialSignature(z);
+        let [first, second] = &**self.pair;
+        let mut z = Zeroizing::new(terms.binding);
+        scalar::mul_assign(&mut z, second);
+        scalar::add_assign(&mut z, first);
+        let mut share = Zeroizing::new(terms.weight);
+        scalar::mul_assign(&mut share, secret);
+        scalar::add_assign(&mut z, &share);
+        let partial = PartialSignature(*z);
         terms.verify(&partial)?;
         Ok(partial)
     }
@@ -114,7 +123,9 @@ pub struct PartialSignature(pub(crate) Scalar);
 impl PartialSignature {
     /// Decode a canonical little-endian response. Zero is permitted.
     pub fn from_bytes(input: &[u8]) -> Result<Self, Error> {
-        Ok(Self(scalar::parse(input)?))
+        let mut z = Scalar::ZERO;
+        scalar::parse(input, &mut z)?;
+        Ok(Self(z))
     }
 
     /// Encode a response as 56 little-endian bytes.
@@ -153,7 +164,7 @@ mod tests {
 
     #[test]
     fn release_check_rejects_faulty_partial() {
-        let g = VerifyingKey::new(group::generator()).unwrap();
+        let g = VerifyingKey::new(&group::generator()).unwrap();
         let nonce = PublicNonce {
             first: g,
             second: g,
@@ -166,8 +177,8 @@ mod tests {
             weight: Scalar::ONE,
         };
         let faulty = SecretNonce {
-            first: Zeroizing::new(Scalar::ONE + Scalar::ONE), // disagrees with public first
-            second: Zeroizing::new(Scalar::ONE),
+            // The first scalar disagrees with the public first.
+            pair: Box::new(Zeroizing::new([Scalar::ONE + Scalar::ONE, Scalar::ONE])),
             context: [0; 64],
             public: nonce,
         };

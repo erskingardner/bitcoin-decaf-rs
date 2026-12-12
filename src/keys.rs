@@ -5,9 +5,12 @@ use crate::{
 };
 use core::fmt;
 use rand_core::TryCryptoRng;
-use zeroize::{ZeroizeOnDrop, Zeroizing};
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
-/// A nonzero scalar and its cached public key. Secret material is wiped on drop.
+/// A nonzero scalar and its cached public key.
+///
+/// Dropping the key wipes the scalar it holds. A move wipes nothing: it copies the key and
+/// can leave the scalar in the place it came from, such as the `Result` a constructor returns.
 pub struct SigningKey {
     pub(crate) secret: Zeroizing<Scalar>,
     public: VerifyingKey,
@@ -24,22 +27,31 @@ impl fmt::Debug for SigningKey {
 impl SigningKey {
     /// Generate a signing key with a caller-provided cryptographic RNG.
     pub fn generate(rng: &mut impl TryCryptoRng) -> Result<Self, Error> {
-        Self::new(scalar::random(rng)?)
+        let mut secret = Zeroizing::new(Scalar::ZERO);
+        scalar::random(rng, &mut secret)?;
+        Self::new(&secret)
     }
 
     /// Parse exactly 56 little-endian bytes in the range 1..l.
     pub fn from_bytes(input: &[u8]) -> Result<Self, Error> {
-        Self::new(scalar::nonzero(scalar::parse(input)?)?)
+        let mut secret = Zeroizing::new(Scalar::ZERO);
+        scalar::parse(input, &mut secret)?;
+        Self::new(&secret)
     }
 
-    fn new(secret: Zeroizing<Scalar>) -> Result<Self, Error> {
-        let public = VerifyingKey::new(group::mul_base(&secret))?;
-        Ok(Self { secret, public })
+    // The key gets a copy. The caller's storage wipes itself.
+    fn new(secret: &Scalar) -> Result<Self, Error> {
+        scalar::nonzero(secret)?;
+        let public = VerifyingKey::new(&group::mul_base(secret))?;
+        Ok(Self {
+            secret: Zeroizing::new(*secret),
+            public,
+        })
     }
 
     /// Export the secret scalar. Protect any copies made by the caller.
     pub fn to_bytes(&self) -> Zeroizing<[u8; 56]> {
-        Zeroizing::new(scalar::bytes(&self.secret))
+        scalar::secret_bytes(&self.secret)
     }
 
     /// Return the corresponding public key.
@@ -49,19 +61,27 @@ impl SigningKey {
 
     /// Add a canonical little-endian tweak, rejecting a zero result.
     pub fn add_tweak(&self, tweak: &[u8]) -> Result<Self, Error> {
-        Self::new(scalar::nonzero(*self.secret + scalar::parse(tweak)?)?)
+        let mut secret = Zeroizing::new(Scalar::ZERO);
+        scalar::parse(tweak, &mut secret)?;
+        scalar::add_assign(&mut secret, &self.secret);
+        Self::new(&secret)
     }
 
     /// Multiply by a nonzero canonical little-endian tweak.
     pub fn mul_tweak(&self, tweak: &[u8]) -> Result<Self, Error> {
-        Self::new(scalar::nonzero(*self.secret * scalar::parse(tweak)?)?)
+        let mut secret = Zeroizing::new(Scalar::ZERO);
+        scalar::parse(tweak, &mut secret)?;
+        scalar::mul_assign(&mut secret, &self.secret);
+        Self::new(&secret)
     }
 
     /// Derive the negated signing key.
     #[must_use]
     pub fn negate(&self) -> Self {
+        let mut secret = Zeroizing::new(*self.secret);
+        scalar::negate(&mut secret);
         Self {
-            secret: Zeroizing::new(-*self.secret),
+            secret: secret.clone(),
             public: self.public.negate(),
         }
     }
@@ -72,17 +92,16 @@ impl SigningKey {
     /// both public keys in lexical order. This construction is specific to this
     /// crate. Use protocol-specific key separation before traffic encryption.
     pub fn ecdh(&self, peer: &VerifyingKey) -> Result<Zeroizing<[u8; 64]>, Error> {
-        let shared = Zeroizing::new(group::mul_secret(&self.secret, &peer.point));
+        let shared = group::mul_secret(&self.secret, &peer.point);
         if bool::from(shared.is_identity()) {
             return Err(Error::InvalidPoint);
         }
-        let encoded = Zeroizing::new(shared.encode());
+        let mut encoded = shared.encode();
         let mut keys = [self.public.bytes, peer.bytes];
         keys.sort_unstable();
-        Ok(Zeroizing::new(hash::hash(
-            b"ECDH-Decaf448/v1",
-            &[&*encoded, &keys[0], &keys[1]],
-        )))
+        let output = hash::hash(b"ECDH-Decaf448/v1", &[&encoded, &keys[0], &keys[1]]);
+        encoded.zeroize();
+        Ok(output.clone())
     }
 }
 
@@ -106,10 +125,9 @@ impl fmt::Debug for VerifyingKey {
 }
 
 impl VerifyingKey {
-    pub(crate) fn new(point: Point) -> Result<Self, Error> {
+    pub(crate) fn new(point: &Point) -> Result<Self, Error> {
         // Never retain projective coordinates from a secret multiplication
         // in a freely copyable public key or nonce. Check the encoding too.
-        let point = Zeroizing::new(point);
         let public = Self::from_bytes(&point.encode())?;
         if !bool::from(point.ct_eq(&public.point)) {
             return Err(Error::InvalidPoint);
@@ -134,15 +152,20 @@ impl VerifyingKey {
 
     /// Return P + tweak * G. Reject a noncanonical tweak or identity result.
     pub fn add_tweak(&self, tweak: &[u8]) -> Result<Self, Error> {
-        Self::new(self.point.add(&group::mul_base(&scalar::parse(tweak)?)))
+        let mut k = Zeroizing::new(Scalar::ZERO);
+        scalar::parse(tweak, &mut k)?;
+        let mut sum = self.point.add(&group::mul_base(&k));
+        let public = Self::new(&sum);
+        sum.zeroize();
+        public
     }
 
     /// Return tweak * P. Reject a noncanonical tweak or identity result.
     pub fn mul_tweak(&self, tweak: &[u8]) -> Result<Self, Error> {
-        Self::new(group::mul_secret(
-            &*scalar::nonzero(scalar::parse(tweak)?)?,
-            &self.point,
-        ))
+        let mut k = Zeroizing::new(Scalar::ZERO);
+        scalar::parse(tweak, &mut k)?;
+        scalar::nonzero(&k)?;
+        Self::new(&group::mul_secret(&k, &self.point))
     }
 
     /// Return the inverse group element.
@@ -161,6 +184,6 @@ impl VerifyingKey {
         if keys.is_empty() {
             return Err(Error::InvalidCount);
         }
-        Self::new(keys.iter().fold(Point::IDENTITY, |p, k| p.add(&k.point)))
+        Self::new(&keys.iter().fold(Point::IDENTITY, |p, k| p.add(&k.point)))
     }
 }
