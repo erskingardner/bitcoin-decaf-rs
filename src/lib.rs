@@ -41,15 +41,15 @@ pub enum Error {
     ZeroScalar,
     /// Wrong length, invalid encoding or forbidden identity point.
     InvalidPoint,
-    /// Malformed signature or failed signature equation.
+    /// Malformed signature, failed signature equation or zero batch coefficient.
     InvalidSignature,
     /// The caller's random number generator failed.
     Randomness,
-    /// A required collection was empty or had the wrong size.
+    /// A required collection was empty or had the wrong size, or a threshold was outside 2..=n.
     InvalidCount,
     /// Unknown, duplicate or out-of-order participant.
     InvalidParticipant,
-    /// An invalid set of nonce commitments, or nonce bound to another session.
+    /// The FROST aggregate nonce is the identity, or a secret nonce does not match the session.
     InvalidNonce,
     /// The supplied signing key or share does not match the public context.
     KeyMismatch,

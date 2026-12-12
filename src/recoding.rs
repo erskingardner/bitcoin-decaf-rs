@@ -13,7 +13,8 @@ pub(crate) fn radix16(encoding: &[u8; 56], d: &mut [i8; 112]) {
     }
 }
 
-/// One variable-time step at bit `i` of a public scalar. Returns digit, carry and bit count.
+/// One variable-time step at bit `i` of a scalar that `group::wnaf` recodes. Returns digit,
+/// carry and bit count.
 #[inline]
 pub(crate) fn wnaf_step(encoding: &[u8; 56], i: usize, carry: i8) -> (i8, i8, usize) {
     const WIDTH: u32 = 5;

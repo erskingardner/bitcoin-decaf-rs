@@ -26,6 +26,8 @@ pub struct KeyAggContext {
 
 impl KeyAggContext {
     /// Aggregate an ordered nonempty list. Repeated keys occupy distinct slots.
+    /// Slots that repeat a key are not independent approvals: its holder can fill
+    /// all of them with one nonce pair and one response.
     pub fn new(keys: &[VerifyingKey]) -> Result<Self, Error> {
         let first = keys.first().ok_or(Error::InvalidCount)?;
         let second = keys.iter().find(|k| *k != first);
@@ -178,7 +180,7 @@ impl<'a> Session<'a> {
     fn terms(&self, index: usize) -> Result<Terms, Error> {
         let &(key, a) = self.keys.keys.get(index).ok_or(Error::InvalidParticipant)?;
         Ok(Terms {
-            index,
+            signer: index,
             key,
             nonce: self.nonces[index],
             binding: self.binding,
@@ -201,7 +203,8 @@ impl<'a> Session<'a> {
         )
     }
 
-    /// Verify a response against its original zero-based slot.
+    /// Verify a response against its original zero-based slot. Slots that repeat
+    /// both a key and a nonce pair accept the same response.
     pub fn verify_partial(&self, index: usize, partial: &PartialSignature) -> Result<(), Error> {
         self.terms(index)?.verify(partial)
     }

@@ -1,8 +1,9 @@
 //! The values computed from a secret that may decide a branch or a memory address.
 //!
-//! Code that handles a key, a share, a nonce, a tweak or random output must not let the value
-//! decide which instructions run or which addresses they touch. A value listed in [`Public`]
-//! is exempt for one of two reasons:
+//! Code that handles a key, a share, a nonce, a tweak or the random output behind one of them
+//! must not let the value decide which instructions run or which addresses they touch. The
+//! seed of batch verification is not such a value: it protects no secret, and its coefficients
+//! are recoded in variable time. A value listed in [`Public`] is exempt for one of two reasons:
 //!
 //! - it is public: the caller publishes it, or the library is about to release it;
 //! - it is one bit that the returned error reveals anyway: an input is invalid, or a result
@@ -25,9 +26,11 @@ pub enum Public {
     /// Validity: whether that encoding decodes to the point it was made from. It always does.
     PointRoundTrip,
     /// Public: a signature's response, from its release check on. That check is variable time
-    /// and also runs on a response it then rejects, which only a fault produces.
+    /// and also runs on a response it then rejects. For a signer's own response only a fault
+    /// leads to that. An aggregate of partial responses is a sum of public values either way.
     Response,
-    /// Public: a partial response, from its release check on, as for [`Self::Response`].
+    /// Public: a signer's partial response, from its release check on. As for a signer's own
+    /// response in [`Self::Response`], only a fault makes that check reject one.
     #[cfg(any(feature = "musig2", feature = "frost"))]
     PartialResponse,
     /// Validity: whether a key agreement result is the identity. It never is for a valid peer.
