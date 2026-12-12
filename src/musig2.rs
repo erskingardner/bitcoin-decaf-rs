@@ -57,6 +57,15 @@ impl KeyAggContext {
     }
 
     /// Add a public, canonical scalar tweak. Failure leaves the context unchanged.
+    ///
+    /// Any scalar is accepted. As BIP 327 warns, a tweak that another
+    /// participant was free to choose can undermine the scheme. With two
+    /// distinct keys, the holder of the first can offer the tweak that
+    /// cancels its own weighted key. The aggregate is then exactly the other
+    /// signer's key, and the session output verifies as that signer's
+    /// ordinary signature. Never take a tweak as a bare scalar from a peer.
+    /// Derive it from a hash of [`Self::verifying_key`] as it is before this
+    /// call and other agreed data.
     pub fn add_tweak(&mut self, input: &[u8]) -> Result<(), Error> {
         let tweak = scalar::parse(input)?;
         self.public = self.public.add_tweak(input)?;
@@ -109,7 +118,9 @@ impl KeyAggContext {
     }
 }
 
-/// Round two, bound to the exact key context, ordered nonces and message.
+/// Round two for one key context, round-one list and message. As in BIP 327,
+/// a response is bound to its signer's own pair and slot and to the two sums
+/// over all pairs, not to how the other pairs are arranged.
 pub struct Session<'a> {
     keys: &'a KeyAggContext,
     nonces: &'a [PublicNonce],
@@ -121,7 +132,14 @@ pub struct Session<'a> {
 
 impl<'a> Session<'a> {
     /// Recompute both components locally.
-    /// Abort on identity R.
+    ///
+    /// If the nonces cancel so that R would be the identity, continue with
+    /// R = G as BIP 327 does. Stopping here could not say who caused it, and
+    /// a participant that has seen the other pairs can cause it at will. That
+    /// participant cannot then answer in its own slot, so
+    /// [`Self::verify_partial`] and [`Self::aggregate`] name it. Such a
+    /// session yields no signature: if every response verifies after all,
+    /// `aggregate` returns [`Error::InvalidSignature`].
     pub fn new(
         keys: &'a KeyAggContext,
         nonces: &'a [PublicNonce],
@@ -140,8 +158,11 @@ impl<'a> Session<'a> {
             b"MuSig2-Decaf448/v1/noncecoef",
             &[&d.encode(), &e.encode(), &keys.public.bytes, msg],
         );
-        let r = VerifyingKey::new(d.add(&group::mul_vartime(binding, e)))
-            .map_err(|_| Error::InvalidNonce)?;
+        let mut r = d.add(&group::mul_vartime(binding, e));
+        if bool::from(r.is_identity()) {
+            r = group::generator();
+        }
+        let r = VerifyingKey::new(r)?;
         let challenge = schnorr::challenge(&r.bytes, &keys.public, msg);
         Ok(Self {
             keys,
