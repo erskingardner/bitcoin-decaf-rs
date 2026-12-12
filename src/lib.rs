@@ -36,7 +36,7 @@ pub const SIGNATURE_LEN: usize = 112;
 pub enum Error {
     /// Wrong length or noncanonical scalar.
     InvalidScalar,
-    /// Zero is forbidden for this key, tweak or nonce.
+    /// Zero is forbidden for this key, share, tweak, nonce or coefficient.
     ZeroScalar,
     /// Wrong length, invalid encoding or forbidden identity point.
     InvalidPoint,
