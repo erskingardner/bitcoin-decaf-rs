@@ -28,7 +28,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: brew install pari tamarin-prover/tap/tamarin-prover
+      # Homebrew trusts only explicitly requested formulae from the Tamarin tap.
+      - run: brew install pari tamarin-prover/tap/libbuddy tamarin-prover/tap/maude tamarin-prover/tap/tamarin-prover
       - run: python3 -I verification/parameters.py
       - run: python3 -I verification/traces.py
 

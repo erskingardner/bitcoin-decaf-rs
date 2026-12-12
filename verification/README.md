@@ -59,7 +59,11 @@ diff -u verification/lean/Decaf/Rust.lean "$candidate"
 
 ### Parameters and symbolic traces
 
-Tested with PARI/GP 2.19.1, Tamarin 1.12.0 and Maude 3.5.1. On macOS, `brew install pari tamarin-prover/tap/tamarin-prover` provides the tools.
+Tested with PARI/GP 2.19.1, Tamarin 1.12.0 and Maude 3.5.1. On macOS, name each dependency from the Tamarin tap so [Homebrew trusts just those formulae](https://docs.brew.sh/Tap-Trust).
+
+```sh
+brew install pari tamarin-prover/tap/libbuddy tamarin-prover/tap/maude tamarin-prover/tap/tamarin-prover
+```
 
 ```sh
 python3 -I verification/parameters.py
