@@ -209,4 +209,19 @@ fn batch_coefficients_prevent_cancelling_errors() {
             "{a}, {b}"
         );
     }
+    // Positions 256 apart share a coefficient if the index keeps only its low byte.
+    let mut items = vec![
+        BatchItem {
+            key: &pk,
+            message: MSG,
+            signature: &valid,
+        };
+        258
+    ];
+    items[1].signature = &plus;
+    items[257].signature = &minus;
+    assert_eq!(
+        verify_batch(&items, &mut Fixture(41)),
+        Err(Error::InvalidSignature)
+    );
 }

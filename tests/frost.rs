@@ -83,6 +83,58 @@ fn python_transcript_and_wire_import() {
 }
 
 #[test]
+fn python_transcript_with_two_byte_count_and_identifiers() {
+    // f(x) = 29 + 31x for 65535 participants, signed by three. The count and
+    // two of the signers' identifiers need a second byte.
+    let commitments = [29, 31].map(|k| key(k).verifying_key());
+    let public = PublicKeyPackage::from_commitments(65535, &commitments).unwrap();
+    assert_eq!(
+        public.fingerprint().as_slice(),
+        vector("FROST.wide.package")
+    );
+    assert_eq!(
+        public.verifying_key().to_bytes().as_slice(),
+        vector("FROST.wide.key")
+    );
+    let subset = [1, 256, 65535].map(|id| {
+        SecretShare::from_bytes(&public, id, &vector(&format!("FROST.wide.share.{id}"))).unwrap()
+    });
+    let secrets = subset.each_ref().map(|s| {
+        s.commit(MSG, &mut Fixture(70u8.wrapping_add(s.identifier() as u8)))
+            .unwrap()
+    });
+    let list: Vec<_> = subset
+        .iter()
+        .zip(&secrets)
+        .map(|(s, n)| {
+            let id = s.identifier();
+            let nonce = n.public_nonce();
+            assert_eq!(
+                nonce.to_bytes().as_slice(),
+                vector(&format!("FROST.wide.nonce.{id}"))
+            );
+            (id, nonce)
+        })
+        .collect();
+    let session = Session::new(&public, &list, MSG).unwrap();
+    let partials: Vec<_> = subset
+        .iter()
+        .zip(secrets)
+        .map(|(s, nonce)| {
+            let id = s.identifier();
+            let p = session.sign(s, nonce).unwrap();
+            assert_eq!(
+                p.to_bytes().as_slice(),
+                vector(&format!("FROST.wide.partial.{id}"))
+            );
+            (id, p)
+        })
+        .collect();
+    let sig = session.aggregate(&partials).unwrap();
+    assert_eq!(sig.to_bytes().as_slice(), vector("FROST.wide.signature"));
+}
+
+#[test]
 fn every_subset_for_two_through_five_of_five() {
     for threshold in 2..=5 {
         let (package, shares) = deal(&key(7), threshold, 5, &mut Fixture(13)).unwrap();

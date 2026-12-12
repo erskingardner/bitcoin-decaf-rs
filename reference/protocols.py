@@ -2,6 +2,7 @@
 Only test data. Deliberately compute aggregate keys and nonces as discrete logs,
 then check each completed signature with the independent point verifier.
 """
+from functools import cache
 from pathlib import Path
 import runpy
 import sys
@@ -18,6 +19,7 @@ def record(name, data):
     return data
 
 
+@cache
 def point(k):
     return ref["encode"](ref["mul"](k, G))
 
@@ -26,11 +28,13 @@ def stream(start, size):
     return bytes(i % 256 for i in range(start, start + size))
 
 
-def nonce(suite, index, secret, context, seed):
+def nonce(suite, secret, context, seed):
     data = stream(seed, 64) + le(secret) + context
-    a, b = [hs(suite + "nonce", data + bytes([j])) for j in (0, 1)]
-    wire = record(suite.split("-")[0] + ".nonce." + str(index), point(a) + point(b))
-    return a, b, wire
+    return [hs(suite + "nonce", data + bytes([j])) for j in (0, 1)]
+
+
+def wire(pair):
+    return point(pair[0]) + point(pair[1])
 
 
 def challenge(r, pk):
@@ -42,22 +46,32 @@ def finish(name, r, s, pk):
     assert ref["verify"](pk, msg, sig)
 
 
-def musig():
+def keyagg(keys):
+    """The list digest, every slot's coefficient and the aggregate secret key."""
     suite = "MuSig2-Decaf448/v1/"
-    # Includes duplicates and a second distinct key that isn't in slot one.
-    keys = [3, 3, 9, 17]
     public = list(map(point, keys))
     digest = h(suite + "list", b"".join(public), 64)
-    coeff = [1 if k == 9 else hs(suite + "coefficient", digest + p)
-             for k, p in zip(keys, public)]
-    aggregate = sum(k * a for k, a in zip(keys, coeff)) % L
-    record("MuSig2.untweaked", point(aggregate))
-    tweak = 11 + 29
-    pk = record("MuSig2.key", point(aggregate + tweak))
+    # The first key distinct from the one in slot zero, if any, gets coefficient one wherever
+    # it occurs.
+    distinct = [p for p in public if p != public[0]]
+    coeff = [1 if p in distinct[:1] else hs(suite + "coefficient", digest + p) for p in public]
+    return digest, coeff, sum(k * a for k, a in zip(keys, coeff)) % L
+
+
+def musig(name, keys, tweak, shown):
+    """One session. Records the round messages of the slots in shown. Returns what
+    another round two over the same key list needs."""
+    suite = "MuSig2-Decaf448/v1/"
+    digest, coeff, aggregate = keyagg(keys)
+    if tweak:
+        record(name + ".untweaked", point(aggregate))
+    pk = record(name + ".key", point(aggregate + tweak))
     pairs = []
     for i, secret in enumerate(keys):
         ctx = h(suite + "context", digest + pk + i.to_bytes(8, "little") + msg, 64)
-        pairs.append(nonce(suite, i, secret, ctx, 10 + i)[:2])
+        pairs.append(nonce(suite, secret, ctx, 10 + i))
+        if i in shown:
+            record(f"{name}.nonce.{i}", wire(pairs[i]))
 
     def respond(name, nonces):
         d, e = (sum(pair[j] for pair in nonces) for j in (0, 1))
@@ -68,35 +82,39 @@ def musig():
         s = c * tweak
         for i, (k1, k2) in enumerate(nonces):
             z = (k1 + k2 * b + c * keys[i] * coeff[i]) % L
-            record(f"{name}.partial.{i}", le(z))
+            if i in shown:
+                record(f"{name}.partial.{i}", le(z))
             s += z
         return r, s
 
-    finish("MuSig2", *respond("MuSig2", pairs), pk)
+    finish(name, *respond(name, pairs), pk)
+    return pk, pairs, respond
+
+
+def cancelled(pk, pairs, respond):
     # The last slot negates the sums of the others. Even its valid response yields no signature.
     last = tuple(-sum(pair[j] for pair in pairs[:-1]) for j in (0, 1))
-    record("MuSig2.cancelled.nonce.3", point(last[0]) + point(last[1]))
+    record("MuSig2.cancelled.nonce.3", wire(last))
     r, s = respond("MuSig2.cancelled", pairs[:-1] + [last])
     assert not ref["verify"](pk, msg, r + le(s % L))
 
 
-def frost():
+def frost(name, n, coeff, dealt, subset):
+    """One session. Records the shares of the identifiers in dealt, which include the signers."""
     suite = "FROST-Decaf448/v1/"
-    n = 5
-    coeff = [23] + [int.from_bytes(stream(i, 112), "little") % L for i in (31, 143)]
-    pk = record("FROST.key", point(coeff[0]))
+    pk = record(name + ".key", point(coeff[0]))
     package = n.to_bytes(2, "little") + b"".join(map(point, coeff))
-    digest = record("FROST.package", h(suite + "package", package, 64))
+    digest = record(name + ".package", h(suite + "package", package, 64))
     shares = {}
-    for i in range(1, n + 1):
+    for i in dealt:
         shares[i] = sum(a * i**j for j, a in enumerate(coeff)) % L
-        record(f"FROST.share.{i}", le(shares[i]))
-    subset = [1, 3, 5]
+        record(f"{name}.share.{i}", le(shares[i]))
     pairs = {}
     for i in subset:
         ctx = h(suite + "context", digest + i.to_bytes(2, "little") + msg, 64)
-        pairs[i] = nonce(suite, i, shares[i], ctx, 70 + i)
-    transcript = b"".join(le(i) + pairs[i][2] for i in subset)
+        pairs[i] = nonce(suite, shares[i], ctx, 70 + i)
+        record(f"{name}.nonce.{i}", wire(pairs[i]))
+    transcript = b"".join(le(i) + wire(pairs[i]) for i in subset)
     prefix = pk + h(suite + "message", msg, 64) + h(suite + "commitments", transcript, 64)
     bound = {i: pairs[i][0] + pairs[i][1] * hs(suite + "binding", prefix + le(i))
              for i in subset}
@@ -109,9 +127,9 @@ def frost():
             if i != j:
                 weight = weight * j * pow(j - i, -1, L) % L
         z = (bound[i] + weight * c * shares[i]) % L
-        record(f"FROST.partial.{i}", le(z))
+        record(f"{name}.partial.{i}", le(z))
         s += z
-    finish("FROST", r, s, pk)
+    finish(name, r, s, pk)
 
 
 def arithmetic():
@@ -154,8 +172,18 @@ def batch():
     record("batch.sum", point(total))
 
 
-musig()
-frost()
+# Includes duplicates and a second distinct key that isn't in slot one.
+cancelled(*musig("MuSig2", [3, 3, 9, 17], 11 + 29, range(4)))
+# No tweak and 258 slots, so the last two need a second index byte. Three copies of the first
+# key precede the second distinct one, which then recurs.
+musig("MuSig2.wide", [5, 5, 5, 7, 11, 7] * 43, 0, [257])
+# No key differs from the first, so no coefficient is one. That holds for a lone signer too.
+for count in (1, 3):
+    record(f"MuSig2.equal.{count}.key", point(keyagg([5] * count)[2]))
+frost("FROST", 5, [23] + [int.from_bytes(stream(i, 112), "little") % L for i in (31, 143)],
+      range(1, 6), [1, 3, 5])
+# Threshold two with three signers. The count and two identifiers need a second byte.
+frost("FROST.wide", 65535, [29, 31], [1, 256, 65535], [1, 256, 65535])
 arithmetic()
 batch()
 path = Path(__file__).resolve().parents[1] / "vectors" / "protocols_v1.txt"
