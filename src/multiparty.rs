@@ -4,7 +4,6 @@ use crate::{
     Error, VerifyingKey, group, hash,
     scalar::{self, Scalar},
 };
-use alloc::collections::BTreeSet;
 use rand_core::TryCryptoRng;
 use zeroize::{ZeroizeOnDrop, Zeroizing};
 
@@ -16,18 +15,6 @@ pub struct PublicNonce {
 }
 
 impl PublicNonce {
-    /// Require one distinct round-one message per participant, even when
-    /// multiple MuSig2 slots have the same key and aggregation coefficient.
-    pub(crate) fn check_distinct<'a>(nonces: impl Iterator<Item = &'a Self>) -> Result<(), Error> {
-        let mut seen = BTreeSet::new();
-        for nonce in nonces {
-            if !seen.insert(nonce.to_bytes()) {
-                return Err(Error::InvalidNonce);
-            }
-        }
-        Ok(())
-    }
-
     /// Decode exactly two canonical 56-byte group elements.
     pub fn from_bytes(input: &[u8]) -> Result<Self, Error> {
         if input.len() != 112 {

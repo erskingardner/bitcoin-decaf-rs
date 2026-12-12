@@ -158,7 +158,7 @@ fn arbitrary_group_sizes() {
 }
 
 #[test]
-fn repeated_key_slots_cannot_replay_one_commitment() {
+fn secret_nonce_is_bound_to_one_slot_of_a_repeated_key() {
     let signer = key(3);
     let ctx = KeyAggContext::new(&[signer.verifying_key(); 2]).unwrap();
     let first = ctx.commit(0, &signer, MSG, &mut Fixture(71)).unwrap();
@@ -170,9 +170,27 @@ fn repeated_key_slots_cannot_replay_one_commitment() {
     let swapped = [b, a];
     let session = Session::new(&ctx, &swapped, MSG).unwrap();
     assert_eq!(session.sign(1, &signer, first), Err(Error::InvalidNonce));
-    let repeated = [b, b];
-    assert!(matches!(
-        Session::new(&ctx, &repeated, MSG),
-        Err(Error::InvalidNonce)
-    ));
+}
+
+#[test]
+fn one_pair_and_one_response_fill_every_slot_of_a_repeated_key() {
+    let signer = key(3);
+    let ctx = KeyAggContext::new(&[signer.verifying_key(); 2]).unwrap();
+    let secret = ctx.commit(0, &signer, MSG, &mut Fixture(71)).unwrap();
+    let copied = [secret.public_nonce(); 2];
+    let session = Session::new(&ctx, &copied, MSG).unwrap();
+    let z = session.sign(0, &signer, secret).unwrap();
+    let sig = session.aggregate(&[z, z]).unwrap();
+    ctx.verifying_key().verify(MSG, &sig).unwrap();
+}
+
+#[test]
+fn copied_nonce_pair_fails_at_the_copiers_slot() {
+    let keys = [key(1), key(2)];
+    let ctx = KeyAggContext::new(&keys.each_ref().map(SigningKey::verifying_key)).unwrap();
+    let secret = ctx.commit(0, &keys[0], MSG, &mut Fixture(71)).unwrap();
+    let copied = [secret.public_nonce(); 2];
+    let session = Session::new(&ctx, &copied, MSG).unwrap();
+    let z = session.sign(0, &keys[0], secret).unwrap();
+    assert_eq!(session.aggregate(&[z, z]), Err(Error::InvalidPartial(1)));
 }

@@ -16,8 +16,6 @@ cases = [
     ("multiparty", "self.context != context || ", "", "musig2", "rejects_wrong_key_nonce_message_slot_and_tweak"),
     ("multiparty", " || self.public != terms.nonce", "", "frost", "rejects_bad_participant_lists_and_session_substitution"),
     ("musig2", "self.keys.check(index, key)?;", "", "musig2", "rejects_wrong_key_nonce_message_slot_and_tweak"),
-    ("musig2", "PublicNonce::check_distinct(nonces.iter())?;", "", "musig2", "repeated_key_slots_cannot_replay_one_commitment"),
-    ("frost", "PublicNonce::check_distinct(list.iter().map(|(_, nonce)| nonce))?;", "", "frost", "rejects_repeated_commitments_across_distinct_identifiers"),
     ("frost", "0..=n", "0..n", "frost", "rejects_identity_share_even_outside_signing_subset"),
     ("frost", ".min(point.neg().encode())", "", "frost", "rejects_shares_equal_up_to_sign_to_each_other_or_group_key"),
     ("frost", "let x = from_id(id);\n    let mut numerator", "let x = from_id(id & 255);\n    let mut numerator", "frost", "sparse_multibyte_identifiers"),

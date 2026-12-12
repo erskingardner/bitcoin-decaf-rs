@@ -257,7 +257,6 @@ impl<'a> Session<'a> {
             h.update(&scalar::bytes(&from_id(*id)));
             h.update(&nonce.to_bytes());
         }
-        PublicNonce::check_distinct(list.iter().map(|(_, nonce)| nonce))?;
         let commitments = hash::finish::<64>(h);
         let message = hash::hash::<64>(b"FROST-Decaf448/v1/message", &[msg]);
         let pk = public.verifying_key();

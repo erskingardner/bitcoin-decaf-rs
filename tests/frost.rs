@@ -215,16 +215,16 @@ fn rejects_identity_share_even_outside_signing_subset() {
 }
 
 #[test]
-fn rejects_repeated_commitments_across_distinct_identifiers() {
+fn copied_nonce_pair_fails_at_the_copiers_position() {
     let (pkg, shares) = deal(&key(23), 2, 3, &mut Fixture(16)).unwrap();
-    let n = shares[0]
-        .commit(MSG, &mut Fixture(17))
-        .unwrap()
-        .public_nonce();
-    assert!(matches!(
-        Session::new(&pkg, &[(1, n), (3, n)], MSG),
-        Err(Error::InvalidNonce)
-    ));
+    let secret = shares[0].commit(MSG, &mut Fixture(17)).unwrap();
+    let n = secret.public_nonce();
+    let session = Session::new(&pkg, &[(1, n), (3, n)], MSG).unwrap();
+    let z = session.sign(&shares[0], secret).unwrap();
+    assert_eq!(
+        session.aggregate(&[(1, z), (3, z)]),
+        Err(Error::InvalidPartial(1))
+    );
 }
 
 #[test]
