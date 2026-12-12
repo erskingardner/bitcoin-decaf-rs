@@ -21,7 +21,17 @@ jobs:
           lake exe cache get Mathlib.Algebra.BigOperators.Ring.Finset Mathlib.Algebra.Module.BigOperators Mathlib.Data.ZMod.Basic Mathlib.Algebra.Order.Ring.Int Mathlib.Algebra.Field.Basic Mathlib.FieldTheory.Finite.Basic Mathlib.LinearAlgebra.Lagrange Mathlib.Tactic.LinearCombination Mathlib.Tactic.Module Mathlib.Tactic.Ring
       - run: RUSTUP_TOOLCHAIN=stable python3 -I verification/proofs.py
 
-  parameters-and-traces:
+  parameters:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: brew install pari
+      - run: python3 -I verification/parameters.py
+
+  traces:
     runs-on: macos-latest
     timeout-minutes: 45
     steps:
@@ -29,8 +39,7 @@ jobs:
         with:
           persist-credentials: false
       # Homebrew trusts only explicitly requested formulae from the Tamarin tap.
-      - run: brew install pari tamarin-prover/tap/libbuddy tamarin-prover/tap/maude tamarin-prover/tap/tamarin-prover
-      - run: python3 -I verification/parameters.py
+      - run: brew install tamarin-prover/tap/libbuddy tamarin-prover/tap/maude tamarin-prover/tap/tamarin-prover
       - run: python3 -I verification/traces.py
 
   rust-proofs:

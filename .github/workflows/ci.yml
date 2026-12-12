@@ -10,16 +10,27 @@ jobs:
   test:
     runs-on: ubuntu-latest
     strategy:
+      fail-fast: false
       matrix:
         toolchain: ["1.87.0", stable]
+        # i686 is the 32-bit target this runner executes. It selects the 16 x 28-bit field and
+        # 14 x 32-bit scalar limbs. The portable job's wasm32 run does not cover the latter:
+        # crypto-bigint gives wasm32 64-bit limbs.
+        target: [x86_64-unknown-linux-gnu, i686-unknown-linux-gnu]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: rustup toolchain install "${{ matrix.toolchain }}" --profile minimal
+      - run: rustup toolchain install "${{ matrix.toolchain }}" --profile minimal --target "${{ matrix.target }}"
+      - name: 32-bit C runtime for the linker
+        if: matrix.target == 'i686-unknown-linux-gnu'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends gcc-multilib
       - name: Test every feature combination
         env:
           RUSTUP_TOOLCHAIN: ${{ matrix.toolchain }}
+          CARGO_BUILD_TARGET: ${{ matrix.target }}
         run: |
           cargo test --locked --no-default-features
           cargo test --locked --no-default-features --features musig2
