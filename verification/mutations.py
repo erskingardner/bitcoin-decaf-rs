@@ -20,13 +20,21 @@ cases = [
     ("multiparty", "terms.verify(&partial)?;", "", "lib", "multiparty::tests::release_check_rejects_faulty_partial"),
     ("multiparty", "self.context != context || ", "", "musig2", "rejects_wrong_key_nonce_message_slot_and_tweak"),
     ("multiparty", " || self.public != terms.nonce", "", "frost", "rejects_bad_participant_lists_and_session_substitution"),
+    ("multiparty", "self.public != terms.nonce", "self.public.first != terms.nonce.first", "musig2", "rejects_wrong_key_nonce_message_slot_and_tweak"),
+    ("multiparty", "self.public != terms.nonce", "self.public.second != terms.nonce.second", "musig2", "rejects_wrong_key_nonce_message_slot_and_tweak"),
     ("musig2", "self.keys.check(index, key)?;", "", "musig2", "rejects_wrong_key_nonce_message_slot_and_tweak"),
     ("musig2", "(index as u64).to_le_bytes()", "(index as u8 as u64).to_le_bytes()", "musig2", "python_transcript_with_258_slots_and_no_tweak"),
+    ("musig2", "self.public = self.public.add_tweak(input)?;\n        self.tweak += tweak;", "self.tweak += tweak;\n        self.public = self.public.add_tweak(input)?;", "lib", "musig2::tests::failed_tweak_leaves_the_context_unchanged"),
+    ("musig2", "nonces.len() != keys.keys.len()", "nonces.len() < keys.keys.len()", "musig2", "session_takes_exactly_one_nonce_pair_per_key"),
+    ("musig2", "r = group::generator();", "r = group::generator().double();", "musig2", "cancelled_nonces_continue_with_the_generator_and_name_their_sender"),
     ("frost", "let x = from_id(id);\n    let mut numerator", "let x = from_id(id & 255);\n    let mut numerator", "frost", "sparse_multibyte_identifiers"),
     ("frost", "self.id.to_le_bytes()", "(self.id & 255).to_le_bytes()", "frost", "python_transcript_with_two_byte_count_and_identifiers"),
     ("frost", "scalar::bytes(&from_id(id))", "scalar::bytes(&from_id(id & 255))", "frost", "python_transcript_with_two_byte_count_and_identifiers"),
     ("frost", "from_id(*id)", "from_id(*id & 255)", "frost", "python_transcript_with_two_byte_count_and_identifiers"),
     ("frost", "n.to_le_bytes()", "(n & 255).to_le_bytes()", "frost", "python_transcript_with_two_byte_count_and_identifiers"),
+    ("scalar", "input.try_into()", "input.get(..56).unwrap_or(input).try_into()", "schnorr", "strict_wire_boundaries_and_signature_mutations"),
+    ("field", "bool::from(fe.encode().ct_eq(b)).then_some(fe)", "Some(fe)", "schnorr", "strict_wire_boundaries_and_signature_mutations"),
+    ("point", "self.x.mul(&other.y).ct_eq(&self.y.mul(&other.x))", "self.x.mul(&other.y).square().ct_eq(&self.y.mul(&other.x).square())", "lib", "point::tests::equality_tells_a_point_from_its_negation"),
 ]
 
 

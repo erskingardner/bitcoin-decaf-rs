@@ -116,7 +116,7 @@ fn python_aggregates_without_a_second_key() {
 fn rejects_wrong_key_nonce_message_slot_and_tweak() {
     let keys = [key(1), key(2)];
     let public = keys.each_ref().map(SigningKey::verifying_key);
-    assert!(KeyAggContext::new(&[]).is_err());
+    assert_eq!(KeyAggContext::new(&[]).unwrap_err(), Error::InvalidCount);
     let ctx = KeyAggContext::new(&public).unwrap();
     let swapped = KeyAggContext::new(&[public[1], public[0]]).unwrap();
     assert_ne!(ctx.verifying_key(), swapped.verifying_key());
@@ -133,19 +133,25 @@ fn rejects_wrong_key_nonce_message_slot_and_tweak() {
         ctx.commit(0, &keys[0], MSG, &mut Failed),
         Err(Error::Randomness)
     ));
-    for mode in 0..5 {
+    // The signer's slot keeps one of its two commitments and takes the other from slot 1.
+    for replaced in [0..56, 56..112] {
+        let a = ctx.commit(0, &keys[0], MSG, &mut rng).unwrap();
+        let b = ctx.commit(1, &keys[1], MSG, &mut rng).unwrap();
+        let mut mixed = a.public_nonce().to_bytes();
+        mixed[replaced.clone()].copy_from_slice(&b.public_nonce().to_bytes()[replaced]);
+        let public = [PublicNonce::from_bytes(&mixed).unwrap(), b.public_nonce()];
+        let session = Session::new(&ctx, &public, MSG).unwrap();
+        assert_eq!(session.sign(0, &keys[0], a), Err(Error::InvalidNonce));
+    }
+    for mode in 1..5 {
         let mut changed = ctx.clone();
         let a = ctx.commit(0, &keys[0], MSG, &mut rng).unwrap();
         let b = ctx.commit(1, &keys[1], MSG, &mut rng).unwrap();
-        let mut public = [a.public_nonce(), b.public_nonce()];
-        if mode == 0 {
-            public.swap(0, 1);
-        }
+        let public = [a.public_nonce(), b.public_nonce()];
         if mode == 1 {
             changed.add_tweak(&scalar(3)).unwrap();
         }
         let msg = if mode == 2 { b"altered" } else { MSG };
-        assert!(Session::new(&ctx, &public[..1], MSG).is_err());
         let session = Session::new(&changed, &public, msg).unwrap();
         let index = if mode == 3 { 1 } else { 0 };
         let key = if mode == 4 { &keys[1] } else { &keys[index] };
@@ -155,6 +161,25 @@ fn rejects_wrong_key_nonce_message_slot_and_tweak() {
             Error::InvalidNonce
         };
         assert_eq!(session.sign(index, key, a), Err(error));
+    }
+}
+
+#[test]
+fn session_takes_exactly_one_nonce_pair_per_key() {
+    let keys = [key(1), key(2)];
+    let ctx = KeyAggContext::new(&keys.each_ref().map(SigningKey::verifying_key)).unwrap();
+    let pair = ctx
+        .commit(0, &keys[0], MSG, &mut Fixture(7))
+        .unwrap()
+        .public_nonce();
+    for count in [0, 1, 3] {
+        assert!(
+            matches!(
+                Session::new(&ctx, &[pair; 3][..count], MSG),
+                Err(Error::InvalidCount)
+            ),
+            "{count} pairs for two keys"
+        );
     }
 }
 
@@ -193,7 +218,7 @@ fn cancelled_nonces_continue_with_the_generator_and_name_their_sender() {
 }
 
 #[test]
-fn arbitrary_group_sizes() {
+fn honest_sessions_of_one_to_eight_signers_yield_valid_signatures() {
     let mut rng = Fixture(1);
     for size in 1..=8 {
         let keys: Vec<_> = (1..=size).map(key).collect();

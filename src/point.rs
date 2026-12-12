@@ -411,6 +411,14 @@ mod tests {
         }
     }
 
+    // Negation changes the sign of one side of `x1 * y2 == y1 * x2`. A comparison of
+    // the squares would hold for every point and its inverse.
+    #[test]
+    fn equality_tells_a_point_from_its_negation() {
+        let g = Point::decode(&GENERATOR_BYTES).unwrap();
+        assert!(!bool::from(g.ct_eq(&g.neg())));
+    }
+
     #[test]
     fn rfc9496_invalid_encodings() {
         for (i, bad) in INVALID.iter().enumerate() {
