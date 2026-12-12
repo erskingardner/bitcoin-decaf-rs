@@ -8,3 +8,4 @@ __pycache__/
 /ctgrind/target
 
 /verification/lean/.lake/
+/verification/extract/target/

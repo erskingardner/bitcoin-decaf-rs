@@ -35,7 +35,7 @@ cargo run --locked --release --example cooperative
 - The isolated differential test compares wide scalar reduction, point multiplication, tweaking and decoding against RustCrypto `ed448-goldilocks` over 256 reproducible cases. The isolated verifier separately reconstructs the challenge and checks the compressed group equation for all 21 Schnorr vectors. The two implementations share SHAKE and some lower-level dependencies. It does not validate the new protocol design.
 - The integration suite exercises malformed inputs, every bit flip of one signature, cancelling errors in a batch, RNG failures, swapped sessions, incorrect participants, changed shares and every subset for thresholds two through five with five participants. Compile-fail examples exercise one-use nonce ownership.
 - [Machine-checked properties and mutation controls](../verification/README.md) complement these comparisons.
-- The root lockfile excludes the differential oracle, fuzzer and Valgrind harness. Check all three lockfiles when changing dependencies. Consumers resolving their own dependency versions should repeat the checks.
+- The differential oracle and fuzzer, Valgrind harness and [Rust-to-Lean extractor](../verification/extract/Cargo.toml) use separate manifests. Check all four Cargo lockfiles when changing dependencies. The [limb translator](../verification/limbs.py) also pins the two Fiat source modules by SHA-256. Consumers resolving their own dependency versions should repeat the checks.
 
 ## Portability and instrumentation
 

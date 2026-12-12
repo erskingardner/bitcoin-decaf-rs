@@ -29,7 +29,7 @@ jobs:
         run: |
           [[ "$DURATION" =~ ^[1-9][0-9]{0,3}$ && "$DURATION" -le 7200 ]]
           rustup toolchain install nightly --profile minimal
-          cargo +nightly install --locked cargo-fuzz --version 0.13.1
+          cargo +stable install --locked cargo-fuzz --version 0.13.1
           scripts/fuzz-smoke.sh "$DURATION" "$TARGET"
           git diff --exit-code -- fuzz/Cargo.lock
       - name: Print failing inputs for local replay

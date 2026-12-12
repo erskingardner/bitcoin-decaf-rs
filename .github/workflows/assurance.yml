@@ -18,17 +18,17 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends elan
           cd verification/lean
-          lake exe cache get Mathlib.Algebra.BigOperators.Ring.Finset Mathlib.Algebra.Module.BigOperators Mathlib.FieldTheory.Finite.Basic Mathlib.LinearAlgebra.Lagrange Mathlib.Tactic.LinearCombination Mathlib.Tactic.Module Mathlib.Tactic.Ring
-      - run: python3 -I verification/proofs.py
+          lake exe cache get Mathlib.Algebra.BigOperators.Ring.Finset Mathlib.Algebra.Module.BigOperators Mathlib.Data.ZMod.Basic Mathlib.Algebra.Order.Ring.Int Mathlib.Algebra.Field.Basic Mathlib.FieldTheory.Finite.Basic Mathlib.LinearAlgebra.Lagrange Mathlib.Tactic.LinearCombination Mathlib.Tactic.Module Mathlib.Tactic.Ring
+      - run: RUSTUP_TOOLCHAIN=stable python3 -I verification/proofs.py
 
   parameters-and-traces:
     runs-on: macos-latest
-    timeout-minutes: 20
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: brew install pari tamarin-prover
+      - run: brew install pari tamarin-prover/tap/tamarin-prover
       - run: python3 -I verification/parameters.py
       - run: python3 -I verification/traces.py
 
@@ -43,6 +43,7 @@ jobs:
           cargo +stable install --locked kani-verifier --version 0.68.0
           kani setup
           rustfmt +stable --edition 2024 --check verification/recoding.rs
+          rustfmt +stable --edition 2024 --config skip_children=true --check verification/codec.rs verification/canonical.rs
           python3 -I verification/kani.py
 
   mutations:
