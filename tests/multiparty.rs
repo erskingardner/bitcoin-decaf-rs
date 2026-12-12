@@ -8,24 +8,38 @@ use common::*;
 fn strict_wire_types() {
     let public = vector("FROST.nonce.1");
     assert!(PublicNonce::from_bytes(&public).is_ok());
+    // Each parser gets an encoding it accepts, at every length but the right one.
     for length in 0..=113 {
-        let mut bad = public.clone();
-        bad.resize(length, 0);
         if length != 112 {
-            assert_eq!(PublicNonce::from_bytes(&bad), Err(Error::InvalidPoint));
+            assert_eq!(
+                PublicNonce::from_bytes(&resized(&public, length)),
+                Err(Error::InvalidPoint)
+            );
         }
         if length != 56 {
-            assert!(PartialSignature::from_bytes(&bad).is_err());
+            assert_eq!(
+                PartialSignature::from_bytes(&resized(&scalar(1), length)),
+                Err(Error::InvalidScalar)
+            );
         }
     }
     for index in [0, 56] {
-        for invalid in [[0; 56], [255; 56]] {
-            let mut bad = public.clone();
-            bad[index..index + 56].copy_from_slice(&invalid);
-            assert_eq!(PublicNonce::from_bytes(&bad), Err(Error::InvalidPoint));
+        let with_half = |half: [u8; 56]| {
+            let mut bytes = public.clone();
+            bytes[index..index + 56].copy_from_slice(&half);
+            PublicNonce::from_bytes(&bytes)
+        };
+        // The field element 2 encodes a valid point, so p + 2 is refused only for
+        // being a second encoding of it.
+        with_half(scalar(2)).unwrap();
+        for invalid in [[0; 56], [255; 56], two_plus_p()] {
+            assert_eq!(with_half(invalid), Err(Error::InvalidPoint));
         }
     }
-    assert!(PartialSignature::from_bytes(&order()).is_err());
+    assert_eq!(
+        PartialSignature::from_bytes(&order()),
+        Err(Error::InvalidScalar)
+    );
     assert!(PartialSignature::from_bytes(&scalar(0)).is_ok());
 }
 

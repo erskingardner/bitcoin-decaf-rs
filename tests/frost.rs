@@ -209,6 +209,11 @@ fn rejects_bad_dealer_inputs_and_unverified_shares() {
     ] {
         assert_eq!(SecretShare::from_bytes(&pkg, 1, &bad).unwrap_err(), err);
     }
+    // The valid share itself is refused once a byte follows it.
+    assert_eq!(
+        SecretShare::from_bytes(&pkg, 1, &resized(&*s.to_bytes(), 57)).unwrap_err(),
+        Error::InvalidScalar
+    );
     // Package import checks the counts and nothing else: a threshold in 2..=n.
     for (n, threshold) in [(1, 2), (3, 1)] {
         assert_eq!(

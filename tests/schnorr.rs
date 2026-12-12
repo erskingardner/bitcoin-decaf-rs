@@ -34,7 +34,14 @@ fn original_vectors() {
         }
         let result = VerifyingKey::from_bytes(&pk)
             .and_then(|k| k.verify(&msg, &Signature::from_bytes(&sig)?));
-        assert_eq!(result.is_ok(), f[6] == "TRUE", "case {}: {}", f[0], f[7]);
+        // A row that blames the public key fails where the key is parsed. In every
+        // other failing row the signature is malformed or does not verify.
+        let expected = match (f[6], f[7].starts_with("public key")) {
+            ("TRUE", _) => Ok(()),
+            (_, true) => Err(Error::InvalidPoint),
+            (_, false) => Err(Error::InvalidSignature),
+        };
+        assert_eq!(result, expected, "case {}: {}", f[0], f[7]);
         count += 1;
     }
     assert_eq!(count, 21);
@@ -96,10 +103,13 @@ fn keys_tweaks_and_agreement() {
             VerifyingKey::combine(&[x, x.negate()]),
             Err(Error::InvalidPoint)
         );
-        assert!(a.add_tweak(&*a.negate().to_bytes()).is_err());
-        assert!(x.add_tweak(&*a.negate().to_bytes()).is_err());
-        assert!(a.mul_tweak(&scalar(0)).is_err());
-        assert!(x.mul_tweak(&scalar(0)).is_err());
+        // A zero secret and a zero factor are reported as zero. A public key
+        // tweaked onto the identity is reported as an invalid point.
+        let minus_a = a.negate().to_bytes();
+        assert_eq!(a.add_tweak(&*minus_a).unwrap_err(), Error::ZeroScalar);
+        assert_eq!(x.add_tweak(&*minus_a), Err(Error::InvalidPoint));
+        assert_eq!(a.mul_tweak(&scalar(0)).unwrap_err(), Error::ZeroScalar);
+        assert_eq!(x.mul_tweak(&scalar(0)), Err(Error::ZeroScalar));
         assert_eq!(*a.ecdh(&y).unwrap(), *b.ecdh(&x).unwrap());
         assert_ne!(*a.ecdh(&y).unwrap(), *a.ecdh(&y.negate()).unwrap());
         assert_eq!(
@@ -144,38 +154,67 @@ fn strict_wire_boundaries_and_signature_mutations() {
     let pk = sk.verifying_key();
     let sig = sk.sign_with_aux(MSG, &[0; 32]).unwrap();
     let mut bytes = sig.to_bytes();
+    // Each parser gets an encoding it accepts, at every length but the right one.
     for n in 0..=113 {
-        let mut v = bytes.to_vec();
-        v.resize(n, 0);
         if n != 112 {
-            assert!(Signature::from_bytes(&v).is_err());
+            assert_eq!(
+                Signature::from_bytes(&resized(&bytes, n)),
+                Err(Error::InvalidSignature)
+            );
         }
         if n != 56 {
-            assert!(SigningKey::from_bytes(&v).is_err());
-            assert!(VerifyingKey::from_bytes(&v).is_err());
+            let k = resized(&scalar(1), n);
+            assert_eq!(
+                SigningKey::from_bytes(&k).unwrap_err(),
+                Error::InvalidScalar
+            );
+            assert_eq!(sk.add_tweak(&k).unwrap_err(), Error::InvalidScalar);
+            assert_eq!(sk.mul_tweak(&k).unwrap_err(), Error::InvalidScalar);
+            assert_eq!(pk.add_tweak(&k), Err(Error::InvalidScalar));
+            assert_eq!(pk.mul_tweak(&k), Err(Error::InvalidScalar));
+            assert_eq!(
+                VerifyingKey::from_bytes(&resized(&pk.to_bytes(), n)),
+                Err(Error::InvalidPoint)
+            );
         }
     }
     for invalid in [order(), [0xff; 56]] {
-        assert!(SigningKey::from_bytes(&invalid).is_err());
-        assert!(pk.add_tweak(&invalid).is_err());
-        assert!(sk.mul_tweak(&invalid).is_err());
+        assert_eq!(
+            SigningKey::from_bytes(&invalid).unwrap_err(),
+            Error::InvalidScalar
+        );
+        assert_eq!(pk.add_tweak(&invalid), Err(Error::InvalidScalar));
+        assert_eq!(sk.mul_tweak(&invalid).unwrap_err(), Error::InvalidScalar);
         bytes[56..].copy_from_slice(&invalid);
-        assert!(Signature::from_bytes(&bytes).is_err());
+        assert_eq!(Signature::from_bytes(&bytes), Err(Error::InvalidSignature));
     }
-    assert!(SigningKey::from_bytes(&[0; 56]).is_err());
-    assert!(VerifyingKey::from_bytes(&[0; 56]).is_err());
+    assert_eq!(
+        SigningKey::from_bytes(&[0; 56]).unwrap_err(),
+        Error::ZeroScalar
+    );
+    assert_eq!(VerifyingKey::from_bytes(&[0; 56]), Err(Error::InvalidPoint));
     bytes[56..].fill(0);
     let zero_s = Signature::from_bytes(&bytes).unwrap();
-    assert!(pk.verify(MSG, &zero_s).is_err());
+    assert_eq!(pk.verify(MSG, &zero_s), Err(Error::InvalidSignature));
     bytes[..56].fill(0);
-    assert!(Signature::from_bytes(&bytes).is_err());
+    assert_eq!(Signature::from_bytes(&bytes), Err(Error::InvalidSignature));
+    // The field element 2 encodes a valid point. p + 2 is the same element, so a
+    // parser that takes it has stopped requiring the canonical encoding.
+    bytes[..56].copy_from_slice(&scalar(2));
+    VerifyingKey::from_bytes(&bytes[..56]).unwrap();
+    Signature::from_bytes(&bytes).unwrap();
+    bytes[..56].copy_from_slice(&two_plus_p());
+    assert_eq!(
+        VerifyingKey::from_bytes(&bytes[..56]),
+        Err(Error::InvalidPoint)
+    );
+    assert_eq!(Signature::from_bytes(&bytes), Err(Error::InvalidSignature));
     for i in 0..896 {
         let mut altered = sig.to_bytes();
         altered[i / 8] ^= 1 << (i % 8);
-        assert!(
-            Signature::from_bytes(&altered)
-                .and_then(|s| pk.verify(MSG, &s))
-                .is_err()
+        assert_eq!(
+            Signature::from_bytes(&altered).and_then(|s| pk.verify(MSG, &s)),
+            Err(Error::InvalidSignature)
         );
     }
 }

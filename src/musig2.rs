@@ -220,3 +220,25 @@ impl<'a> Session<'a> {
         Signature::checked(self.r, s, &self.keys.public, self.msg)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // The tweak that takes the aggregate key to the identity is minus its secret,
+    // a_0 * x_0 plus the tweak so far. No public function returns the coefficient
+    // a_0, so this test reads it from the context.
+    #[test]
+    fn failed_tweak_leaves_the_context_unchanged() {
+        let key = SigningKey::from_bytes(&[1; 56]).unwrap();
+        let mut ctx = KeyAggContext::new(&[key.verifying_key()]).unwrap();
+        ctx.add_tweak(&[2; 56]).unwrap();
+        let (public, tweak) = (ctx.public, ctx.tweak);
+        let secret = ctx.keys[0].1 * *key.secret + tweak;
+        assert_eq!(
+            ctx.add_tweak(&scalar::bytes(&-secret)),
+            Err(Error::InvalidPoint)
+        );
+        assert_eq!((ctx.public, ctx.tweak), (public, tweak));
+    }
+}

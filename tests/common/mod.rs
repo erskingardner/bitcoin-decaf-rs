@@ -22,6 +22,23 @@ pub fn key(i: u8) -> SigningKey {
     SigningKey::from_bytes(&scalar(i)).unwrap()
 }
 
+// p + 2 for the field prime p = 2^448 - 2^224 - 1. The field element 2 encodes a valid
+// point, and this is a second 56-byte string for the same element.
+pub fn two_plus_p() -> [u8; 56] {
+    let mut b = [0xff; 56];
+    b[..28].fill(0);
+    b[0] = 1;
+    b
+}
+
+// `valid` cut to `length` bytes or padded with zeros. Given a valid encoding, the result
+// has nothing wrong but its length: a longer one still starts with that encoding.
+pub fn resized(valid: &[u8], length: usize) -> Vec<u8> {
+    let mut v = valid.to_vec();
+    v.resize(length, 0);
+    v
+}
+
 // Test fixtures only. A reproducible byte stream shared with reference/protocols.py.
 pub struct Fixture(pub u8);
 impl TryRng for Fixture {
