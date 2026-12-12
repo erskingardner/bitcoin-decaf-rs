@@ -119,9 +119,35 @@ def arithmetic():
     record("ecdh.b", le(b))
 
 
+def batch():
+    # Nine entries span three four-entry passes. The responses of entries 1 and 4 are
+    # off by +1 and -1, which would cancel if those entries shared a coefficient.
+    suite = "BIP0340-Decaf448/"
+    errors = {1: 1, 4: -1}
+    transcript, valid, wrong = stream(41, 32), [], []
+    for i in range(9):
+        sk, m = bytes([i + 1]) * 56, stream(0, 37 * i)
+        pk, sig = ref["pubkey_gen"](sk), ref["sign"](sk, m, bytes(32))
+        valid.append(int.from_bytes(sig[56:], "little"))
+        wrong.append((valid[i] + errors.get(i, 0)) % L)
+        sig = sig[:56] + le(wrong[i])
+        assert ref["verify"](pk, m, sig) == (i not in errors)
+        transcript += pk + sig + len(m).to_bytes(8, "little") + m
+    key = h(suite + "batch", transcript, 64)
+    u = [1] + [hs(suite + "batchcoef", key + i.to_bytes(8, "little")) for i in range(1, 9)]
+    assert all(u)
+    response = sum(a * s for a, s in zip(u, wrong)) % L
+    # A valid signature has s*G = R + c*P, which gives the other side as a discrete log.
+    total = sum(a * s for a, s in zip(u, valid)) % L
+    assert response != total
+    record("batch.response", le(response))
+    record("batch.sum", point(total))
+
+
 musig()
 frost()
 arithmetic()
+batch()
 path = Path(__file__).resolve().parents[1] / "vectors" / "protocols_v1.txt"
 text = "".join(f"{key}={value}\n" for key, value in records.items())
 if "--write" in sys.argv:

@@ -8,6 +8,7 @@ use shake::Update;
 use zeroize::Zeroizing;
 
 const BATCH: &[u8] = b"BIP0340-Decaf448/batch";
+const BATCH_COEFFICIENT: &[u8] = b"BIP0340-Decaf448/batchcoef";
 
 pub(crate) fn challenge(r: &[u8; 56], pk: &VerifyingKey, msg: &[u8]) -> Scalar {
     hash::scalar(b"BIP0340-Decaf448/challenge", &[r, &pk.bytes, msg])
@@ -108,6 +109,18 @@ pub struct BatchItem<'a> {
 /// This probabilistic check uses bounded stack space. Use individual
 /// verification when deterministic acceptance is required.
 pub fn verify_batch(items: &[BatchItem<'_>], rng: &mut impl TryCryptoRng) -> Result<(), Error> {
+    let (response, sum) = combine(items, rng)?;
+    if bool::from(sum.ct_eq(&group::mul_base(&response))) {
+        Ok(())
+    } else {
+        Err(Error::InvalidSignature)
+    }
+}
+
+// Both sides of the batch equation: sum u_i*s_i and sum (u_i*R_i + u_i*c_i*P_i).
+// Accepting or rejecting never reveals a coefficient, so the known-answer test
+// reads the two sides here.
+fn combine(items: &[BatchItem<'_>], rng: &mut impl TryCryptoRng) -> Result<(Scalar, Point), Error> {
     if items.is_empty() {
         return Err(Error::InvalidCount);
     }
@@ -132,7 +145,7 @@ pub fn verify_batch(items: &[BatchItem<'_>], rng: &mut impl TryCryptoRng) -> Res
             let u = if index == 0 {
                 Scalar::ONE
             } else {
-                hash::scalar(BATCH, &[&key, &index.to_le_bytes()])
+                hash::scalar(BATCH_COEFFICIENT, &[&key, &index.to_le_bytes()])
             };
             if u == Scalar::ZERO {
                 return Err(Error::InvalidSignature);
@@ -144,11 +157,7 @@ pub fn verify_batch(items: &[BatchItem<'_>], rng: &mut impl TryCryptoRng) -> Res
         }
         sum = sum.add(&group::multiscalar_vartime(&terms));
     }
-    if bool::from(sum.ct_eq(&group::mul_base(&response))) {
-        Ok(())
-    } else {
-        Err(Error::InvalidSignature)
-    }
+    Ok((response, sum))
 }
 
 #[cfg(test)]
@@ -163,5 +172,52 @@ mod tests {
             Signature::checked(sig.r, sig.s + Scalar::ONE, &key.verifying_key(), b"fault"),
             Err(Error::InvalidSignature)
         );
+    }
+
+    struct Seed([u8; 32]);
+    impl rand_core::TryRng for Seed {
+        type Error = core::convert::Infallible;
+        fn try_next_u32(&mut self) -> Result<u32, Self::Error> {
+            unreachable!()
+        }
+        fn try_next_u64(&mut self) -> Result<u64, Self::Error> {
+            unreachable!()
+        }
+        fn try_fill_bytes(&mut self, dst: &mut [u8]) -> Result<(), Self::Error> {
+            dst.copy_from_slice(&self.0);
+            Ok(())
+        }
+    }
+    impl TryCryptoRng for Seed {}
+
+    fn vector<const N: usize>(name: &str) -> [u8; N] {
+        let hex = include_str!("../vectors/protocols_v1.txt")
+            .lines()
+            .find_map(|line| line.strip_prefix(name)?.strip_prefix('='))
+            .unwrap();
+        assert_eq!(hex.len(), 2 * N);
+        core::array::from_fn(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap())
+    }
+
+    // The same nine entries, seed and two wrong responses as reference/protocols.py.
+    #[test]
+    fn batch_equation_matches_python_reference() {
+        let data: [u8; 296] = core::array::from_fn(|i| i as u8);
+        let keys: [SigningKey; 9] =
+            core::array::from_fn(|i| SigningKey::from_bytes(&[i as u8 + 1; 56]).unwrap());
+        let public = keys.each_ref().map(SigningKey::verifying_key);
+        let mut signatures: [Signature; 9] =
+            core::array::from_fn(|i| keys[i].sign_with_aux(&data[..37 * i], &[0; 32]).unwrap());
+        signatures[1].s += Scalar::ONE;
+        signatures[4].s -= Scalar::ONE;
+        let items: [BatchItem<'_>; 9] = core::array::from_fn(|i| BatchItem {
+            key: &public[i],
+            message: &data[..37 * i],
+            signature: &signatures[i],
+        });
+        let seed = core::array::from_fn(|i| 41 + i as u8);
+        let (response, sum) = combine(&items, &mut Seed(seed)).unwrap();
+        assert_eq!(scalar::bytes(&response), vector("batch.response"));
+        assert_eq!(sum.encode(), vector("batch.sum"));
     }
 }

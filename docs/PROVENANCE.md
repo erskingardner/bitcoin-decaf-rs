@@ -8,7 +8,7 @@ The extraction is based on [erskingardner/big-bitcoin-curves at beab0fc20249a63b
 | --- | --- |
 | `compare/src/decaf448/field.rs` and `point.rs` | Adapted field, Edwards formulas, Decaf448 codecs and RFC 9496 B.1/B.2 tests in `src/`. Added the 32-bit field and secret cleanup. |
 | `compare/src/decaf448/group.rs` | The fixed-base layout and width-five verification strategy informed `src/group.rs` and `src/recoding.rs`. Fourteen rows suffice because a reduced scalar has at most 446 bits. The new implementation has no benchmark backend trait or runtime table initialization. |
-| `docs/DECAF448_SCHNORR.md` and `compare/src/decaf448/mod.rs` | The same tags, auxiliary mask, key encoding and signature equation. Signing now reports errors and checks each signature. Batch verification requires fresh randomness, rejects empty batches and zero coefficients, and uses bounded scratch space. |
+| `docs/DECAF448_SCHNORR.md` and `compare/src/decaf448/mod.rs` | The same tags, auxiliary mask, key encoding and signature equation. Signing now reports errors and checks each signature. Batch verification requires fresh randomness, rejects empty batches and zero coefficients, uses bounded scratch space and derives its coefficients under a separate tag. |
 | `compare/reference/decaf448_schnorr.py` | Preserved affine Python reference with local path comments updated. |
 | `compare/vectors/decaf448_schnorr_v1.csv` | Unchanged. SHA-256 `fd3c5193d090ee529b984c1f4d7a84451e380169fd100b25ac6e36c1e732c7d0`. |
 | `src/musig2_ops.rs` | Reference for ordered key lists, context binding and consumable nonces. The Decaf448 transcript and implementation are new. |
