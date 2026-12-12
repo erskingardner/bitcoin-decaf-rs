@@ -70,15 +70,12 @@ const NAF_LEN: usize = 448;
 
 /// Read five bits at a time, carrying one bit between windows.
 fn wnaf(k: &Scalar) -> [i8; NAF_LEN] {
-    let mut extended = [0u8; 57];
-    extended[..56].copy_from_slice(&bytes(k));
+    let encoding = bytes(k);
     let mut out = [0; NAF_LEN];
     let mut i = 0;
     let mut carry = 0;
     while i < NAF_LEN {
-        let j = i / 8;
-        let window = u16::from_le_bytes([extended[j], extended[j + 1]]) >> (i % 8);
-        let (digit, next, bits) = crate::recoding::wnaf_step(window, carry);
+        let (digit, next, bits) = crate::recoding::wnaf_step(&encoding, i, carry);
         out[i] = digit;
         carry = next;
         i += bits;
