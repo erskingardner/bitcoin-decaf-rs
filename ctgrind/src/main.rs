@@ -241,8 +241,14 @@ fn main() {
     // covers a place its reason was not written for.
     let reached = declassify::reached();
     assert!(
-        reached.iter().map(|(entry, _)| *entry).eq(0..8),
+        reached
+            .iter()
+            .map(|(entry, _)| entry)
+            .eq(declassify::ENTRIES),
         "the declassification list is not the calls that a secret reached: {reached:?}"
     );
-    println!("Passed 4 public API flows, declassifying at 8 listed calls");
+    println!(
+        "Passed 4 public API flows, declassifying at {} listed calls",
+        reached.len()
+    );
 }

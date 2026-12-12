@@ -90,6 +90,9 @@ pub fn make_defined(ptr: *mut u8, len: usize) {
 }
 
 /// `VALGRIND_GET_VBITS`: whether any bit of the `len` bytes at `ptr` is undefined.
+///
+/// `VALGRIND_CHECK_MEM_IS_DEFINED` would answer the same question, but it reports an error for
+/// every undefined value, and the flows count errors.
 pub fn any_undefined(ptr: *const u8, len: usize) -> bool {
     let mut vbits = vec![0u8; len];
     let copied = client_request(
