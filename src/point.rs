@@ -4,7 +4,7 @@
 //! Internally a point is in extended coordinates `(X : Y : Z : T)`, `x = X/Z`, `y = Y/Z`,
 //! `T = XY/Z`. The formulas are Hisil-Wong-Carter-Dawson 2008 for `a = 1`. Addition is complete
 //! on edwards448 because `d` is not a square, and doubling never involves `d`, so neither has
-//! exceptional cases. Encoding, decoding and equality are RFC 9496 section 5.3 line for line.
+//! exceptional cases. Encoding, decoding and equality follow RFC 9496 section 5.3.
 //!
 //! Costs, in field multiplications (M) and squarings (S):
 //!
@@ -18,7 +18,7 @@
 //! [`Cached`] and [`Affine`] store `X + Y` and `d * T` ahead of time; that removes the
 //! multiplication by `d` from every addition, as curve25519-dalek's "Niels" forms do.
 
-use super::field::Fe;
+use super::field::{Fe, LooseFe};
 use subtle::{Choice, ConditionallySelectable, ConstantTimeEq};
 
 /// edwards448's `d = -39081`.
@@ -117,10 +117,10 @@ pub struct Affine {
 
 /// The intermediate `(E, F, G, H)` of both formulas: `X = EF`, `Y = GH`, `Z = FG`, `T = EH`.
 struct Completed {
-    e: Fe,
-    f: Fe,
-    g: Fe,
-    h: Fe,
+    e: LooseFe,
+    f: LooseFe,
+    g: LooseFe,
+    h: LooseFe,
 }
 
 impl Completed {
@@ -153,12 +153,12 @@ fn double_xyz(x: &Fe, y: &Fe, z: &Fe) -> Completed {
     let zz = z.square();
     let c = zz.add(&zz);
     let g = a.add(&b);
-    let e = x.add(y).square().sub(&g);
+    let e = x.add_loose(y).square().sub_loose(&g);
     Completed {
         e,
-        f: g.sub(&c),
-        g,
-        h: a.sub(&b),
+        f: g.sub_loose(&c),
+        g: g.relax(),
+        h: a.sub_loose(&b),
     }
 }
 
@@ -178,12 +178,15 @@ impl Point {
         let ss = s.square();
         let u1 = Fe::ONE.add(&ss);
         let u1_sq = u1.square();
-        let four_d_ss = D.mul(&ss).mul(&Fe::from_u64(4));
+        let d_ss = D.mul(&ss);
+        let two_d_ss = d_ss.add(&d_ss);
+        let four_d_ss = two_d_ss.add(&two_d_ss);
         let u2 = u1_sq.sub(&four_d_ss);
         let (was_square, invsqrt) = Fe::sqrt_ratio_m1(&Fe::ONE, &u2.mul(&u1_sq));
-        let u3 = s.add(&s).mul(&invsqrt).mul(&u1).mul(&SQRT_MINUS_D).abs();
+        let inv_u1 = invsqrt.mul(&u1);
+        let u3 = s.add(&s).mul(&inv_u1).mul(&SQRT_MINUS_D).abs();
         let x = u3.mul(&invsqrt).mul(&u2).mul(&INVSQRT_MINUS_D);
-        let y = Fe::ONE.sub(&ss).mul(&invsqrt).mul(&u1);
+        let y = Fe::ONE.sub(&ss).mul(&inv_u1);
         let ok = was_square & !s_is_negative;
         bool::from(ok).then(|| Self {
             x,
@@ -203,7 +206,8 @@ impl Point {
             t: t0,
         } = self;
         let u1 = x0.add(t0).mul(&x0.sub(t0));
-        let (_, invsqrt) = Fe::sqrt_ratio_m1(&Fe::ONE, &u1.mul(&ONE_MINUS_D).mul(&x0.square()));
+        // Both absolute values absorb the sign of the inverse square root.
+        let invsqrt = u1.mul(&ONE_MINUS_D).mul(&x0.square()).pow_p_minus_3_div_4();
         let ratio = invsqrt.mul(&u1).mul(&SQRT_MINUS_D).abs();
         let u2 = INVSQRT_MINUS_D.mul(&ratio).mul(z0).sub(t0);
         ONE_MINUS_D.mul(&invsqrt).mul(x0).mul(&u2).abs().encode()
@@ -261,7 +265,12 @@ impl Point {
     fn add_parts(&self, x2: &Fe, y2: &Fe, xpy2: &Fe, dt2: &Fe, z2: Option<&Fe>) -> Point {
         let a = self.x.mul(x2);
         let b = self.y.mul(y2);
-        let e = self.x.add(&self.y).mul(xpy2).sub(&a).sub(&b);
+        let e = self
+            .x
+            .add_loose(&self.y)
+            .mul(&xpy2.relax())
+            .sub(&a)
+            .sub_loose(&b);
         let c = self.t.mul(dt2);
         let dd = match z2 {
             Some(z2) => self.z.mul(z2),
@@ -269,9 +278,9 @@ impl Point {
         };
         Completed {
             e,
-            f: dd.sub(&c),
-            g: dd.add(&c),
-            h: b.sub(&a),
+            f: dd.sub_loose(&c),
+            g: dd.add_loose(&c),
+            h: b.sub_loose(&a),
         }
         .to_extended()
     }

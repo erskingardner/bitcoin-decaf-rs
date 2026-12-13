@@ -170,8 +170,9 @@ theorem rust_decode (d a inv s : ZMod p) :
     let y := (1-s^2)*q*v
     Rust.decode evenRoot negative d a inv s =
       (b*v^2*q^2 = 1 ∧ s.val % 2 = 0, ⟨x, y, 1, x*y⟩) := by
-  have factor : d*s^2*4 = 4*d*s^2 := by ring
-  simp only [Rust.decode, rust_sqrt, factor, two_mul, evenRoot_sq, negative, not_ne_iff]
+  have factor (w : ZMod p) : w + w + (w + w) = 4*w := by ring
+  simp only [Rust.decode, rust_sqrt, factor, two_mul, evenRoot_sq, negative,
+    not_ne_iff, mul_assoc]
 
 /-- No false accepts or rejects at the field-element boundary. -/
 theorem rust_accept_iff (hp : p = 4*exponent + 3) (d a inv s : ZMod p) :
@@ -199,6 +200,26 @@ theorem rust_decode_valid (d a inv s : ZMod p) (two : (2 : ZMod p) ≠ 0)
   refine ⟨⟨one_ne_zero, (one_mul _).symm, ?_⟩, h.2⟩
   simpa only [one_pow, mul_pow, mul_assoc] using h.1
 
+/-- Normalizing the inverse root, as in SQRT_RATIO_M1(1, v), leaves the encoder unchanged. -/
+theorem rust_encode_normalized_root (hp : p = 4*exponent + 3) (d a inv : ZMod p)
+    (q : Point (ZMod p)) :
+    Rust.encode evenRoot d a inv q =
+      let u := (q.x + q.t) * (q.x - q.t)
+      let r := evenRoot ((u*(1-d)*q.x^2)^exponent)
+      let ratio := evenRoot (r*u*a)
+      evenRoot ((1-d)*r*q.x*(inv*ratio*q.z-q.t)) := by
+  simp only [Rust.encode, rust_chain]
+  let u := (q.x + q.t) * (q.x - q.t)
+  let r := (u*(1-d)*q.x^2)^exponent
+  have ratio : evenRoot (r*u*a) = evenRoot (evenRoot r*u*a) := by
+    apply evenRoot_unique hp
+    simp only [mul_pow, evenRoot_sq]
+  change evenRoot ((1-d)*r*q.x*(inv*evenRoot (r*u*a)*q.z-q.t)) =
+    evenRoot ((1-d)*evenRoot r*q.x*(inv*evenRoot (evenRoot r*u*a)*q.z-q.t))
+  rw [ratio]
+  apply evenRoot_unique hp
+  simp only [mul_pow, evenRoot_sq]
+
 theorem rust_round_trip (hp : p = 4*exponent + 3) (d a inv s : ZMod p)
     (two : (2 : ZMod p) ≠ 0) (different : 1-d ≠ 0) (roots : a*inv = 1) :
     let result := Rust.decode evenRoot negative d a inv s
@@ -206,18 +227,56 @@ theorem rust_round_trip (hp : p = 4*exponent + 3) (d a inv s : ZMod p)
   rw [rust_decode]
   dsimp only
   intro ok
-  simp only [Rust.encode, rust_sqrt, mul_one]
+  simp only [rust_encode_normalized_root hp, mul_one]
   exact prime_round_trip hp s d _ a inv two different roots ok.1 ok.2
 
 /-- Adding the 2-torsion point (0, -1) gives the coset's other representative,
 (-x, -y) with Z and T unchanged. Both encode alike. -/
 theorem rust_encode_coset (hp : p = 4*exponent + 3) (d a inv : ZMod p) (q : Point (ZMod p)) :
     Rust.encode evenRoot d a inv ⟨-q.x, -q.y, q.z, q.t⟩ = Rust.encode evenRoot d a inv q := by
-  simp only [Rust.encode, rust_sqrt]
+  simp only [Rust.encode]
   have m : (-q.x + q.t) * (-q.x - q.t) = (q.x + q.t) * (q.x - q.t) := by ring
   rw [m, neg_sq]
   apply evenRoot_unique hp
   ring
+
+/-- A nonzero projective scale changes the inverse root by the inverse square of the scale. -/
+theorem rust_encode_scaled (hp : p = 4*exponent + 3) (d a inv x y z : ZMod p)
+    (hz : z ≠ 0) :
+    Rust.encode evenRoot d a inv (scaled x y z) =
+      Rust.encode evenRoot d a inv (scaled x y 1) := by
+  let u := (x + x*y) * (x - x*y)
+  let uz := (x*z + x*y*z) * (x*z - x*y*z)
+  let r := (u*(1-d)*x^2)^exponent
+  let rz := (uz*(1-d)*(x*z)^2)^exponent
+  have hu : uz = u*z^2 := by dsimp [uz, u]; ring
+  have hr : rz*z^2 = r := by
+    have base : uz*(1-d)*(x*z)^2 = (u*(1-d)*x^2)*z^4 := by rw [hu]; ring
+    have degree : 4*exponent + 2 = p - 1 := by omega
+    dsimp only [rz, r]
+    rw [base, mul_pow, ← pow_mul, mul_assoc, ← pow_add, degree,
+      ZMod.pow_card_sub_one_eq_one hz, mul_one]
+  have ratio : rz*uz*a = r*u*a := by
+    calc
+      rz*uz*a = (rz*z^2)*u*a := by rw [hu]; ring
+      _ = r*u*a := by rw [hr]
+  simp only [Rust.encode, scaled, rust_chain, mul_one]
+  change evenRoot ((1-d)*rz*(x*z)*(inv*evenRoot (rz*uz*a)*z-x*y*z)) =
+    evenRoot ((1-d)*r*x*(inv*evenRoot (r*u*a)-x*y))
+  rw [ratio]
+  congr 1
+  calc
+    _ = (1-d)*(rz*z^2)*x*(inv*evenRoot (r*u*a)-x*y) := by ring
+    _ = _ := by rw [hr]
+
+/-- Every extended representative with X = T = 0 encodes to zero. -/
+theorem rust_encode_identity (d a inv : ZMod p) (q : Point (ZMod p))
+    (hx : q.x = 0) (ht : q.t = 0) :
+    Rust.encode evenRoot d a inv q = 0 := by
+  have zero : evenRoot (0 : ZMod p) = 0 := by
+    apply eq_zero_of_pow_eq_zero (n := 2)
+    rw [evenRoot_sq, zero_pow (by decide : 2 ≠ 0)]
+  simp [Rust.encode, hx, ht, zero]
 
 end Codec
 end Decaf

@@ -22,25 +22,31 @@ pub fn check(fe: &Methods) {
         }
         Self::from_bytes_unchecked(&b)
     });
-    require_body!("relax", (a: &Tight), {
-        let mut out = Loose([0; LIMBS]);
-        fiat_p448_relax(&mut out, a);
-        out
-    });
     require_body!("Fe.carry", (a: &Loose), {
         let mut out = Tight([0; LIMBS]);
         fiat_p448_carry(&mut out, a);
         Self(out)
     });
     require_body!("Fe.add", (&self, rhs: &Self), {
-        let mut out = Loose([0; LIMBS]);
-        fiat_p448_add(&mut out, &self.0, &rhs.0);
-        Self::carry(&out)
+        Self::carry(&self.add_loose(rhs).0)
     });
     require_body!("Fe.sub", (&self, rhs: &Self), {
+        Self::carry(&self.sub_loose(rhs).0)
+    });
+    require_body!("Fe.relax", (&self), {
+        let mut out = Loose([0; LIMBS]);
+        fiat_p448_relax(&mut out, &self.0);
+        LooseFe(out)
+    });
+    require_body!("Fe.add_loose", (&self, rhs: &Self), {
+        let mut out = Loose([0; LIMBS]);
+        fiat_p448_add(&mut out, &self.0, &rhs.0);
+        LooseFe(out)
+    });
+    require_body!("Fe.sub_loose", (&self, rhs: &Self), {
         let mut out = Loose([0; LIMBS]);
         fiat_p448_sub(&mut out, &self.0, &rhs.0);
-        Self::carry(&out)
+        LooseFe(out)
     });
     require_body!("Fe.neg", (&self), {
         let mut out = Loose([0; LIMBS]);
@@ -48,14 +54,18 @@ pub fn check(fe: &Methods) {
         Self::carry(&out)
     });
     require_body!("Fe.mul", (&self, rhs: &Self), {
-        let mut out = Tight([0; LIMBS]);
-        fiat_p448_carry_mul(&mut out, &relax(&self.0), &relax(&rhs.0));
-        Self(out)
+        self.relax().mul(&rhs.relax())
     });
-    require_body!("Fe.square", (&self), {
+    require_body!("Fe.square", (&self), { self.relax().square() });
+    require_body!("LooseFe.mul", (&self, rhs: &Self), {
         let mut out = Tight([0; LIMBS]);
-        fiat_p448_carry_square(&mut out, &relax(&self.0));
-        Self(out)
+        fiat_p448_carry_mul(&mut out, &self.0, &rhs.0);
+        Fe(out)
+    });
+    require_body!("LooseFe.square", (&self), {
+        let mut out = Tight([0; LIMBS]);
+        fiat_p448_carry_square(&mut out, &self.0);
+        Fe(out)
     });
     require_body!("Fe.sqn", (&self, n: u32), {
         let mut x = *self;
@@ -79,7 +89,7 @@ pub fn check(fe: &Methods) {
         out
     });
     require_body!("Fe.ct_eq", (&self, other: &Self), {
-        self.encode().ct_eq(&other.encode())
+        self.sub(other).is_zero()
     });
     require_body!("Fe.is_zero", (&self), { self.encode().ct_eq(&[0u8; 56]) });
     require_body!("Fe.is_negative", (&self), {
@@ -93,4 +103,12 @@ pub fn check(fe: &Methods) {
         fiat_p448_selectznz(&mut out, choice.unwrap_u8(), &a.0.0, &b.0.0);
         Self(Tight(out))
     });
+    for name in fe.keys() {
+        if name.starts_with("LooseFe.") {
+            assert!(
+                matches!(name.as_str(), "LooseFe.mul" | "LooseFe.square"),
+                "unguarded LooseFe method {name}"
+            );
+        }
+    }
 }

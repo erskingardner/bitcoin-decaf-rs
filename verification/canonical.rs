@@ -3,6 +3,7 @@
 #![allow(dead_code)]
 mod alternate;
 mod field;
+use subtle::ConstantTimeEq;
 
 macro_rules! check_parser {
     ($module:ident, $name:ident) => {
@@ -30,6 +31,9 @@ macro_rules! check_parser {
                 assert!(fe.encode() == bytes);
                 assert!(bool::from(fe.is_negative()) == odd);
                 assert!(bool::from(fe.is_zero()) == zero);
+                assert!(bool::from(fe.ct_eq(&$module::Fe::ZERO)) == zero);
+                assert!(bool::from(fe.ct_eq(&fe.neg().neg())));
+                assert!(!bool::from(fe.ct_eq(&fe.add(&$module::Fe::ONE))));
                 assert!(fe.abs().encode() == if odd { neg } else { bytes });
             }
             kani::cover!(below && zero);

@@ -447,9 +447,9 @@ impl PackedRadix16 {
 
 /// Signed Pippenger with eight reusable buckets. Borrow points by index so batch
 /// verification only needs scratch space for the packed digits and buckets.
-// Inlining lets the chunk caller reuse scratch space for point arithmetic.
+// Keep buckets off the stack while the chunk caller hashes and recodes.
 #[cfg(any(not(feature = "alloc"), test))]
-#[inline(always)]
+#[inline(never)]
 pub fn pippenger_vartime<'p>(
     digits: &[PackedRadix16],
     point: impl Fn(usize) -> &'p Point,
