@@ -13,17 +13,36 @@ pub fn generator() -> Point {
     COMB[0][0].as_point()
 }
 
-fn select(row: &[Affine; 8], digit: i8) -> Affine {
+fn split_signed_digit(digit: i8) -> (Choice, u8) {
     let neg = Choice::from((digit as u8) >> 7);
     // Not `unsigned_abs`: it is an `if` on the sign, which only the optimizer removes.
     let mask = (digit >> 7) as u8;
     let abs = ((digit as u8) ^ mask).wrapping_sub(mask);
+    (neg, abs)
+}
+
+fn select(row: &[Affine; 8], digit: i8) -> Affine {
+    let (neg, abs) = split_signed_digit(digit);
     let mut out = Affine::IDENTITY;
     for (j, entry) in row.iter().enumerate() {
         out.conditional_assign(entry, abs.ct_eq(&((j + 1) as u8)));
     }
     let mut negated = out.neg();
     let selected = Affine::conditional_select(&out, &negated, neg);
+    out.zeroize();
+    negated.zeroize();
+    selected
+}
+
+#[inline(never)]
+fn select_cached(table: &[Cached; 8], digit: i8) -> Cached {
+    let (neg, abs) = split_signed_digit(digit);
+    let mut out = Cached::IDENTITY;
+    for (j, entry) in table.iter().enumerate() {
+        out.conditional_assign(entry, abs.ct_eq(&((j + 1) as u8)));
+    }
+    let mut negated = out.neg();
+    let selected = Cached::conditional_select(&out, &negated, neg);
     out.zeroize();
     negated.zeroize();
     selected
@@ -65,25 +84,45 @@ pub fn mul_base(k: &Scalar) -> Zeroizing<Point> {
     sum.clone()
 }
 
-/// Fixed schedule even when the scalar is zero. Used for key agreement and for the
-/// multiplicative tweak of a public key.
+// Fill 1P through 8P in place, keeping the construction scratch out of the window loop.
+#[inline(never)]
+fn cached_multiples(p: &Point, table: &mut [Cached; 8]) {
+    let [first, middle @ .., last] = table;
+    *first = p.cached();
+    let mut multiple = p.double();
+    for entry in middle {
+        *entry = multiple.cached();
+        let mut next = multiple.add_cached(first);
+        multiple = next;
+        next.zeroize();
+    }
+    *last = multiple.cached();
+    multiple.zeroize();
+}
+
+/// Signed radix-16 multiplication with a fixed schedule, including for a zero scalar.
+/// Used for key agreement and for the multiplicative tweak of a public key.
 #[inline(never)]
 pub fn mul_secret(k: &Scalar, p: &Point) -> Zeroizing<Point> {
-    let encoding = secret_bytes(k);
-    let mut sum = Zeroizing::new(Point::IDENTITY);
-    let q = p.cached();
-    for b in encoding.iter().rev() {
-        for bit in (0..8).rev() {
-            let mut doubled = sum.double();
-            let mut added = doubled.add_cached(&q);
-            let mut next =
-                Point::conditional_select(&doubled, &added, Choice::from((b >> bit) & 1));
-            *sum = next;
-            doubled.zeroize();
-            added.zeroize();
-            next.zeroize();
-        }
+    let mut digits = Zeroizing::new([0i8; 112]);
+    crate::recoding::radix16(&secret_bytes(k), &mut digits);
+
+    let mut table = [Cached::IDENTITY; 8];
+    cached_multiples(p, &mut table);
+
+    let mut selected = select_cached(&table, digits[111]);
+    let mut sum = Zeroizing::new(Point::IDENTITY.add_cached(&selected));
+    selected.zeroize();
+    for &d in digits[..111].iter().rev() {
+        let mut shifted = sum.double_n(4);
+        selected = select_cached(&table, d);
+        let mut next = shifted.add_cached(&selected);
+        *sum = next;
+        selected.zeroize();
+        shifted.zeroize();
+        next.zeroize();
     }
+    table.zeroize();
     sum.clone()
 }
 
@@ -612,19 +651,50 @@ mod tests {
         }
     }
 
-    #[test]
-    fn fixed_and_variable_time_base_multiplication_agree() {
-        let edge = [
+    fn radix16_edges() -> [Scalar; 7] {
+        [
             Scalar::ZERO,
             Scalar::ONE,
             -Scalar::ONE,
             -Scalar::ONE - Scalar::ONE,
-        ];
+            Scalar::new(&U448::from_u8(7)),
+            Scalar::new(&U448::from_u8(8)),
+            Scalar::new(&U448::from_u8(0x3f).shl_vartime(440)),
+        ]
+    }
+
+    #[test]
+    fn three_multiplication_paths_agree() {
         let random = (0..64).map(|i| *hash::scalar(b"test", &[&[i]]));
-        for k in edge.into_iter().chain(random) {
+        for k in radix16_edges().into_iter().chain(random) {
             let expected = mul_secret(&k, &generator()).encode();
             assert_eq!(mul_base(&k).encode(), expected);
             assert_eq!(mul_base_vartime(&k).encode(), expected);
+        }
+    }
+
+    #[test]
+    fn secret_multiplication_on_non_generator_points() {
+        let scalars = radix16_edges();
+        for (k, index, digit) in [
+            (scalars[4], 0, 7),
+            (scalars[5], 0, -8),
+            (scalars[6], 111, 4),
+        ] {
+            let mut digits = [0; 112];
+            crate::recoding::radix16(&bytes(&k), &mut digits);
+            assert_eq!(digits[index], digit);
+        }
+        for multiple in [0, 2, 7] {
+            let multiple = Scalar::new(&U448::from_u8(multiple));
+            let p = mul_base_vartime(&multiple);
+            for k in scalars {
+                assert_eq!(
+                    mul_secret(&k, &p).encode(),
+                    mul_base_vartime(&(k * multiple)).encode(),
+                    "multiple={multiple:?}, scalar={k:?}"
+                );
+            }
         }
     }
 

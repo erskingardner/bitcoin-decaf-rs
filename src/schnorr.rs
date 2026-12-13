@@ -48,7 +48,8 @@ impl Signature {
         out
     }
 
-    // Reparse the bytes we intend to release before checking the equation.
+    // R's encoding was checked when the verifying key was constructed.
+    // Check the response's wire encoding before checking the equation.
     pub(crate) fn checked(
         r: &VerifyingKey,
         mut s: Scalar,
@@ -56,7 +57,10 @@ impl Signature {
         msg: &[u8],
     ) -> Result<Self, Error> {
         declassify(Public::Response, &mut s);
-        let sig = Self::from_bytes(&Self::encode(r, &s))?;
+        let s_bytes = scalar::bytes(&s);
+        let mut parsed = Scalar::ZERO;
+        scalar::parse(&s_bytes, &mut parsed).map_err(|_| Error::InvalidSignature)?;
+        let sig = Self { r: *r, s: parsed };
         pk.verify(msg, &sig)?;
         Ok(sig)
     }
