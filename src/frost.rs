@@ -77,17 +77,19 @@ impl PublicKeyPackage {
     /// Evaluate the public polynomial at an identifier to obtain its verification share.
     /// An identity share is an error: that identifier can never sign.
     pub fn verifying_share(&self, id: u16) -> Result<VerifyingKey, Error> {
+        VerifyingKey::new(&self.evaluate(id)?)
+    }
+
+    fn evaluate(&self, id: u16) -> Result<Point, Error> {
         if id == 0 || id > self.n {
             return Err(Error::InvalidParticipant);
         }
-        let x = from_id(id);
-        let mut power = Scalar::ONE;
-        let mut sum = self.coefficients[0].point;
-        for c in &self.coefficients[1..] {
-            power *= x;
-            sum = sum.add(&group::mul_vartime(power, c.point));
+        let t = self.threshold();
+        let mut acc = self.coefficients[t - 1].point;
+        for c in self.coefficients[..t - 1].iter().rev() {
+            acc = group::mul_u16_vartime(id, &acc).add(&c.point);
         }
-        VerifyingKey::new(&sum)
+        Ok(acc)
     }
 }
 
@@ -120,8 +122,11 @@ impl SecretShare {
     // The share is checked where it lies. Taking it by value would move it.
     fn check(public: &PublicKeyPackage, id: u16, secret: &Scalar) -> Result<(), Error> {
         scalar::nonzero(secret)?;
-        let expected = public.verifying_share(id)?;
-        let mut matches = bool::from(group::mul_base(secret).ct_eq(&expected.point));
+        let expected = public.evaluate(id)?;
+        if bool::from(expected.is_identity()) {
+            return Err(Error::InvalidPoint);
+        }
+        let mut matches = bool::from(group::mul_base(secret).ct_eq(&expected));
         declassify(Public::ShareMatchesPackage, &mut matches);
         if matches {
             Ok(())
@@ -202,21 +207,43 @@ pub fn deal(
     Ok((public, shares))
 }
 
+fn id_bytes(id: u16) -> [u8; 56] {
+    let mut out = [0; 56];
+    out[..2].copy_from_slice(&id.to_le_bytes());
+    out
+}
+
 // L_i(0) = product of x_j / (x_j - x_i) over other participants.
-// Only validated, distinct, nonzero public identifiers reach this routine.
-fn lagrange(id: u16, list: &[(u16, PublicNonce)]) -> Result<Scalar, Error> {
-    let x = from_id(id);
-    let mut numerator = Scalar::ONE;
-    let mut denominator = Scalar::ONE;
-    for &(other, _) in list {
-        if other != id {
-            let y = from_id(other);
-            numerator *= y;
-            denominator *= y - x;
+// The session has already validated the public identifiers.
+#[inline(never)]
+fn lagrange_weights(list: &[(u16, PublicNonce)]) -> Result<Vec<Scalar>, Error> {
+    let ids: Vec<_> = list.iter().map(|&(id, _)| from_id(id)).collect();
+    let mut weights = Vec::with_capacity(ids.len());
+    let mut denominators = Vec::with_capacity(ids.len());
+    let mut product = Scalar::ONE;
+    for (i, &x) in ids.iter().enumerate() {
+        let mut numerator = Scalar::ONE;
+        let mut denominator = Scalar::ONE;
+        for (j, &y) in ids.iter().enumerate() {
+            if i != j {
+                numerator *= y;
+                denominator *= y - x;
+            }
         }
+        weights.push(numerator);
+        denominators.push((denominator, product));
+        product *= denominator;
     }
-    let inverse = Option::<Scalar>::from(denominator.invert()).ok_or(Error::InvalidParticipant)?;
-    Ok(numerator * inverse)
+
+    // At each step inverse is the inverse of the product through this denominator.
+    // Multiplying by the preceding prefix isolates the denominator's inverse.
+    let mut inverse =
+        Option::<Scalar>::from(product.invert_vartime()).ok_or(Error::InvalidParticipant)?;
+    for (weight, (denominator, prefix)) in weights.iter_mut().zip(denominators).rev() {
+        *weight *= inverse * prefix;
+        inverse *= denominator;
+    }
+    Ok(weights)
 }
 
 /// A validated signing subset and message. Signers must construct this locally.
@@ -244,7 +271,7 @@ impl<'a> Session<'a> {
                 return Err(Error::InvalidParticipant);
             }
             previous = *id;
-            h.update(&scalar::bytes(&from_id(*id)));
+            h.update(&id_bytes(*id));
             h.update(&nonce.to_bytes());
         }
         let commitments = hash::finish::<64>(h);
@@ -252,20 +279,16 @@ impl<'a> Session<'a> {
         let pk = public.verifying_key();
         let mut signers = Vec::with_capacity(list.len());
         let mut sum = Point::IDENTITY;
-        for &(id, nonce) in list {
+        for (&(id, nonce), weight) in list.iter().zip(lagrange_weights(list)?) {
             let binding = *hash::scalar(
                 b"FROST-Decaf448/v1/binding",
-                &[
-                    &pk.bytes,
-                    &message,
-                    &commitments,
-                    &scalar::bytes(&from_id(id)),
-                ],
+                &[&pk.bytes, &message, &commitments, &id_bytes(id)],
             );
-            sum = sum
-                .add(&nonce.first.point)
-                .add(&group::mul_vartime(binding, nonce.second.point));
-            let key = public.verifying_share(id)?;
+            sum = sum.add(&nonce.first.point);
+            let key = public.evaluate(id)?;
+            if bool::from(key.is_identity()) {
+                return Err(Error::InvalidPoint);
+            }
             signers.push((
                 id,
                 Terms {
@@ -275,10 +298,13 @@ impl<'a> Session<'a> {
                     key,
                     nonce,
                     binding,
-                    weight: lagrange(id, list)?,
+                    weight,
                 },
             ));
         }
+        sum = sum.add(&group::sum_products_vartime(&signers, |(_, terms)| {
+            (&terms.binding, &terms.nonce.second.point)
+        }));
         let r = VerifyingKey::new(&sum).map_err(|_| Error::InvalidNonce)?;
         let challenge = schnorr::challenge(&r.bytes, &pk, msg);
         for (_, terms) in &mut signers {
@@ -332,5 +358,74 @@ impl<'a> Session<'a> {
             s += partial.0;
         }
         Signature::checked(&self.r, s, &self.public.verifying_key(), self.msg)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn identifier_bytes_match_canonical_scalars() {
+        for id in [0, 1, 255, 256, u16::MAX] {
+            assert_eq!(id_bytes(id), scalar::bytes(&from_id(id)));
+        }
+    }
+
+    #[test]
+    fn verifying_share_matches_power_sum() {
+        let commitments: Vec<_> = (1..=10)
+            .map(|k| VerifyingKey::new(&group::mul_base(&from_id(k))).unwrap())
+            .collect();
+        for t in 2..=10 {
+            let public = PublicKeyPackage::from_commitments(u16::MAX, &commitments[..t]).unwrap();
+            for id in [1, 2, 255, 256, 1024, 65534, u16::MAX] {
+                let x = from_id(id);
+                let mut power = Scalar::ONE;
+                let mut expected = Point::IDENTITY;
+                for c in &commitments[..t] {
+                    expected = expected.add(&group::mul_secret(&power, &c.point));
+                    power *= x;
+                }
+                assert_eq!(
+                    public.verifying_share(id),
+                    VerifyingKey::new(&expected),
+                    "threshold {t}, identifier {id}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn batch_lagrange_matches_individual_inversions() {
+        let g = VerifyingKey::new(&group::generator()).unwrap();
+        let nonce = PublicNonce {
+            first: g,
+            second: g,
+        };
+        let ids = [1, 2, 3, 5, 17, 127, 255, 256, 1024, u16::MAX];
+        for k in [2, 3, 5, 10] {
+            let mut list: Vec<_> = ids[..k - 1]
+                .iter()
+                .copied()
+                .chain([u16::MAX])
+                .map(|id| (id, nonce))
+                .collect();
+            let weights = lagrange_weights(&list).unwrap();
+            assert_eq!(weights.len(), k);
+            for (&(id, _), weight) in list.iter().zip(weights) {
+                let x = from_id(id);
+                let mut expected = Scalar::ONE;
+                for &(other, _) in &list {
+                    if other != id {
+                        let y = from_id(other);
+                        expected *= y * (y - x).invert().unwrap();
+                    }
+                }
+                assert_eq!(weight, expected, "{k} participants, identifier {id}");
+            }
+            list[k - 1] = list[0];
+            assert_eq!(lagrange_weights(&list), Err(Error::InvalidParticipant));
+        }
     }
 }

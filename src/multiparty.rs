@@ -3,6 +3,7 @@
 use crate::declassify::{Public, declassify};
 use crate::{
     Error, VerifyingKey, group, hash,
+    point::Point,
     scalar::{self, Scalar},
 };
 use alloc::boxed::Box;
@@ -140,7 +141,7 @@ impl PartialSignature {
 pub(crate) struct Terms {
     /// What a failed check reports: the key-list slot in MuSig2, the identifier in FROST.
     pub signer: usize,
-    pub key: VerifyingKey,
+    pub key: Point,
     pub nonce: PublicNonce,
     pub binding: Scalar,
     pub weight: Scalar,
@@ -152,7 +153,7 @@ impl Terms {
             &partial.0,
             &[
                 (-self.binding, self.nonce.second.point),
-                (-self.weight, self.key.point),
+                (-self.weight, self.key),
             ],
         );
         if bool::from(lhs.ct_eq(&self.nonce.first.point)) {
@@ -176,7 +177,7 @@ mod tests {
         };
         let terms = Terms {
             signer: 3,
-            key: g,
+            key: g.point,
             nonce,
             binding: Scalar::ONE,
             weight: Scalar::ONE,

@@ -200,9 +200,29 @@ pub fn mul_base_plus_vartime<const N: usize>(
     if owed != 0 { sum.double_n(owed) } else { sum }
 }
 
-#[cfg(any(feature = "frost", feature = "musig2"))]
+#[cfg(feature = "musig2")]
 pub fn mul_vartime(k: Scalar, p: Point) -> Point {
     mul_base_plus_vartime(&Scalar::ZERO, &[(k, p)])
+}
+
+/// Multiply by a public participant identifier, starting at its leading one bit.
+#[cfg(feature = "frost")]
+pub(crate) fn mul_u16_vartime(k: u16, p: &Point) -> Point {
+    match k {
+        0 => return Point::IDENTITY,
+        1 => return *p,
+        _ => {}
+    }
+
+    let cached = p.cached();
+    let mut sum = *p;
+    for bit in (0..15 - k.leading_zeros()).rev() {
+        sum = sum.double();
+        if (k >> bit) & 1 != 0 {
+            sum = sum.add_cached(&cached);
+        }
+    }
+    sum
 }
 
 #[inline(never)]
@@ -321,6 +341,25 @@ pub fn pippenger_vartime<'p>(
     sum
 }
 
+/// Sum public scalar-point products in chunks with bounded digit scratch space.
+#[cfg(feature = "frost")]
+#[inline(never)]
+pub(crate) fn sum_products_vartime<T>(
+    terms: &[T],
+    components: impl Fn(&T) -> (&Scalar, &Point),
+) -> Point {
+    let mut digits = [PackedRadix16::ZERO; 16];
+    let mut sum = Point::IDENTITY;
+    for chunk in terms.chunks(digits.len()) {
+        let digits = &mut digits[..chunk.len()];
+        for (digit, term) in digits.iter_mut().zip(chunk) {
+            digit.recode(components(term).0);
+        }
+        sum = sum.add(&pippenger_vartime(digits, |i| components(&chunk[i]).1));
+    }
+    sum
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -386,8 +425,19 @@ mod tests {
                     .encode(),
                 Point::IDENTITY.encode()
             );
-            #[cfg(any(feature = "frost", feature = "musig2"))]
+            #[cfg(feature = "musig2")]
             assert_eq!(mul_vartime(k, p).encode(), kp.encode());
+        }
+    }
+
+    #[cfg(feature = "frost")]
+    #[test]
+    fn u16_multiplication_matches_secret_multiplication() {
+        for p in [Point::IDENTITY, generator(), generator().double()] {
+            for k in [0, 1, 2, 3, 255, 256, 1024, 65534, 65535] {
+                let expected = mul_secret(&crate::scalar::from_id(k), &p);
+                assert!(bool::from(mul_u16_vartime(k, &p).ct_eq(&expected)), "{k}");
+            }
         }
     }
 
@@ -422,6 +472,10 @@ mod tests {
                 .fold(Point::IDENTITY, |sum, (k, p)| sum.add(&mul_secret(k, p)));
             let actual = pippenger_vartime(&digits[..n], |i| &terms[i].1);
             assert_eq!(actual.encode(), expected.encode(), "{n} terms");
+            #[cfg(feature = "frost")]
+            assert!(bool::from(
+                sum_products_vartime(&terms[..n], |(k, p)| (k, p)).ct_eq(&expected)
+            ));
         }
     }
 }
