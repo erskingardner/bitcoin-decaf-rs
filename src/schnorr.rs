@@ -13,7 +13,7 @@ use zeroize::Zeroizing;
 const BATCH: &[u8] = b"BIP0340-Decaf448/batch";
 const BATCH_COEFFICIENT: &[u8] = b"BIP0340-Decaf448/batchcoef";
 #[cfg(not(feature = "alloc"))]
-const BATCH_CHUNK: usize = 16;
+const BATCH_CHUNK: usize = 8;
 
 pub(crate) fn challenge(r: &[u8; 56], pk: &VerifyingKey, msg: &[u8]) -> Scalar {
     *hash::scalar(b"BIP0340-Decaf448/challenge", &[r, &pk.bytes, msg])

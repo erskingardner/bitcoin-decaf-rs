@@ -183,7 +183,7 @@ impl Terms {
     }
 }
 
-fn partial_batch_equation(entries: &[(&Terms, &PartialSignature)]) -> bool {
+fn partial_batch_digest(entries: &[(&Terms, &PartialSignature)]) -> [u8; 64] {
     // Bind the ordered list of public equations, including every response,
     // before deriving weights. Every field has a fixed-length encoding.
     let mut transcript = hash::tagged(PARTIAL_BATCH);
@@ -196,7 +196,18 @@ fn partial_batch_equation(entries: &[(&Terms, &PartialSignature)]) -> bool {
         transcript.update(&scalar::bytes(&terms.binding));
         transcript.update(&scalar::bytes(&terms.weight));
     }
-    let digest = hash::finish::<64>(transcript);
+    hash::finish::<64>(transcript)
+}
+
+fn partial_batch_weight(digest: &[u8; 64], i: usize) -> Scalar {
+    *hash::scalar(
+        PARTIAL_BATCH_COEFFICIENT,
+        &[digest, &(i as u64).to_le_bytes()],
+    )
+}
+
+fn partial_batch_equation(entries: &[(&Terms, &PartialSignature)]) -> bool {
+    let digest = partial_batch_digest(entries);
     let mut products = Vec::with_capacity(3 * entries.len() - 1);
     let (first, partial) = entries[0];
     let mut response = partial.0;
@@ -204,10 +215,7 @@ fn partial_batch_equation(entries: &[(&Terms, &PartialSignature)]) -> bool {
         let r = if i == 0 {
             Scalar::ONE
         } else {
-            let r = *hash::scalar(
-                PARTIAL_BATCH_COEFFICIENT,
-                &[&digest, &(i as u64).to_le_bytes()],
-            );
+            let r = partial_batch_weight(&digest, i);
             if r == Scalar::ZERO {
                 return false;
             }
@@ -222,7 +230,7 @@ fn partial_batch_equation(entries: &[(&Terms, &PartialSignature)]) -> bool {
     // is subtracted. Subtract the first D directly because its weight is one.
     let total = group::mul_base_vartime(&response)
         .add(&first.nonce.first.point.neg())
-        .add(&group::pippenger_alloc_vartime(&products));
+        .add(&group::sum_products_vartime(&products));
     bool::from(total.is_identity())
 }
 
@@ -276,6 +284,49 @@ mod tests {
         assert_eq!(
             Terms::verify_batch(&bad_batch),
             Err(Error::InvalidPartial(102))
+        );
+    }
+
+    #[test]
+    fn partial_batch_transcript_pins_responses_and_digest() {
+        let g = VerifyingKey::new(&group::generator()).unwrap();
+        let nonce = PublicNonce {
+            first: g,
+            second: g,
+        };
+        let [first, second] = [17, 91].map(|signer| Terms {
+            signer,
+            key: g.point,
+            nonce,
+            binding: Scalar::ONE,
+            weight: Scalar::ONE,
+        });
+        let z = Scalar::ONE + Scalar::ONE + Scalar::ONE;
+        let valid = PartialSignature(z);
+        let altered = PartialSignature(z + Scalar::ONE);
+        let good = [(&first, &valid), (&second, &valid)];
+        let changed = [(&first, &altered), (&second, &valid)];
+
+        let digest = partial_batch_digest(&good);
+        let mut expected = hash::tagged(PARTIAL_BATCH);
+        expected.update(&2u64.to_le_bytes());
+        for (terms, partial) in good {
+            expected.update(&(terms.signer as u64).to_le_bytes());
+            expected.update(&partial.to_bytes());
+            expected.update(&terms.nonce.to_bytes());
+            expected.update(&terms.key.encode());
+            expected.update(&scalar::bytes(&terms.binding));
+            expected.update(&scalar::bytes(&terms.weight));
+        }
+        assert_eq!(digest, hash::finish::<64>(expected));
+        assert_ne!(digest, partial_batch_digest(&changed));
+        assert_eq!(
+            partial_batch_weight(&digest, 1),
+            *hash::scalar(PARTIAL_BATCH_COEFFICIENT, &[&digest, &1u64.to_le_bytes()])
+        );
+        assert_ne!(
+            partial_batch_weight(&digest, 1),
+            *hash::scalar(PARTIAL_BATCH_COEFFICIENT, &[&1u64.to_le_bytes()])
         );
     }
 

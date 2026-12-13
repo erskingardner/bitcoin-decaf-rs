@@ -23,6 +23,8 @@ cases = [
     ("multiparty", " || self.public != terms.nonce", "", "frost", "rejects_bad_participant_lists_and_session_substitution"),
     ("multiparty", "self.public != terms.nonce", "self.public.first != terms.nonce.first", "musig2", "rejects_wrong_key_nonce_message_slot_and_tweak"),
     ("multiparty", "self.public != terms.nonce", "self.public.second != terms.nonce.second", "musig2", "rejects_wrong_key_nonce_message_slot_and_tweak"),
+    ("multiparty", "transcript.update(&partial.to_bytes());", "", "lib", "multiparty::tests::partial_batch_transcript_pins_responses_and_digest"),
+    ("multiparty", "&[digest, &(i as u64).to_le_bytes()]", "&[&(i as u64).to_le_bytes()]", "lib", "multiparty::tests::partial_batch_transcript_pins_responses_and_digest"),
     ("musig2", "self.keys.check(index, key)?;", "", "musig2", "rejects_wrong_key_nonce_message_slot_and_tweak"),
     ("musig2", "(index as u64).to_le_bytes()", "(index as u8 as u64).to_le_bytes()", "musig2", "python_transcript_with_258_slots_and_no_tweak"),
     ("musig2", "self.public = self.public.add_tweak_scalar(&tweak)?;\n        self.tweak += tweak;", "self.tweak += tweak;\n        self.public = self.public.add_tweak_scalar(&tweak)?;", "lib", "musig2::tests::failed_tweak_leaves_the_context_unchanged"),
