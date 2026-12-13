@@ -138,11 +138,12 @@ impl KeyAggContext {
         self.commit_with_extra(index, key, msg, &[], rng)
     }
 
-    /// Round one with caller-supplied auxiliary session data (such as a monotonic
-    /// counter or unique session identifier) mixed into nonce derivation.
+    /// Round one with caller-supplied auxiliary session data (such as an external
+    /// monotonic counter or unique session identifier) mixed into nonce derivation.
     ///
-    /// Mixing a distinct `extra` per attempt hedges against RNG repetition or VM
-    /// rollback across retries of the same message and key context. Still supply
+    /// Mixing a distinct `extra` per attempt hedges against RNG repetition on
+    /// retries of the same message and key context; it protects against VM rollback
+    /// only when `extra` comes from outside the rolled-back state. Still supply
     /// fresh independent randomness on every call.
     pub fn commit_with_extra(
         &self,

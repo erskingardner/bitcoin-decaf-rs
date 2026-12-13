@@ -33,9 +33,10 @@ impl PublicKeyPackage {
     /// This suite requires every coefficient commitment to be non-identity.
     /// Import does not test the polynomial: no check of public commitments can
     /// show that its coefficients are independent and secret. The caller must
-    /// establish the dealer or external setup's trustworthiness, enforce proofs
-    /// of possession on the group key when using an external DKG (to prevent
-    /// Pedersen/GJKR key-biasing), and bound `n` and `commitments.len()` before
+    /// establish the dealer or external setup's trustworthiness, ensure an
+    /// external DKG provides per-participant proofs of knowledge against
+    /// rogue-key attacks and commitment/complaint rounds if unbiased group-key
+    /// generation is required, and bound `n` and `commitments.len()` before
     /// signing because [`Session::new`] performs `O(k^2 + kt)` work.
     pub fn from_commitments(n: u16, commitments: &[VerifyingKey]) -> Result<Self, Error> {
         if !(2..=usize::from(n)).contains(&commitments.len()) {
@@ -162,12 +163,13 @@ impl SecretShare {
         self.commit_with_extra(msg, &[], rng)
     }
 
-    /// Round one with caller-supplied auxiliary session data (such as a monotonic
-    /// counter or unique session identifier) mixed into nonce derivation.
+    /// Round one with caller-supplied auxiliary session data (such as an external
+    /// monotonic counter or unique session identifier) mixed into nonce derivation.
     ///
-    /// Mixing a distinct `extra` per attempt hedges against RNG repetition or VM
-    /// rollback across retries of the same message and package. Still supply fresh
-    /// independent randomness on every call.
+    /// Mixing a distinct `extra` per attempt hedges against RNG repetition on
+    /// retries of the same message and package; it protects against VM rollback
+    /// only when `extra` comes from outside the rolled-back state. Still supply
+    /// fresh independent randomness on every call.
     pub fn commit_with_extra(
         &self,
         msg: &[u8],

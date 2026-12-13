@@ -192,24 +192,25 @@ fn main() {
         },
     ));
 
-    // MuSig2 commit + sign across distinct RNG/key classes.
-    let bob = SigningKey::from_bytes(&[9; 56]).unwrap();
+    // MuSig2 commit + sign: target signer sits in slot 1 (second distinct key,
+    // coefficient a_1 = 1) so the response arithmetic directly uses the short vs full key.
+    let alice = SigningKey::from_bytes(&[9; 56]).unwrap();
     let short_key = SigningKey::from_bytes(&fixed_one).unwrap();
     let full_key = SigningKey::from_bytes(&[0x2a; 56]).unwrap();
     let short_ctx =
-        musig2::KeyAggContext::new(&[short_key.verifying_key(), bob.verifying_key()]).unwrap();
+        musig2::KeyAggContext::new(&[alice.verifying_key(), short_key.verifying_key()]).unwrap();
     let full_ctx =
-        musig2::KeyAggContext::new(&[full_key.verifying_key(), bob.verifying_key()]).unwrap();
-    let bob_short_pub = short_ctx
-        .commit(1, &bob, MSG, &mut FixedRng([3; 64]))
+        musig2::KeyAggContext::new(&[alice.verifying_key(), full_key.verifying_key()]).unwrap();
+    let alice_short_pub = short_ctx
+        .commit(0, &alice, MSG, &mut FixedRng([3; 64]))
         .unwrap()
         .public_nonce();
-    let bob_full_pub = full_ctx
-        .commit(1, &bob, MSG, &mut FixedRng([3; 64]))
+    let alice_full_pub = full_ctx
+        .commit(0, &alice, MSG, &mut FixedRng([3; 64]))
         .unwrap()
         .public_nonce();
     max_t = max_t.max(sample_pair(
-        "musig2 commit (short vs full key)",
+        "musig2 commit+sign (short vs full key, a=1)",
         count / 2,
         |s| {
             let mut seed = [0; 64];
@@ -218,30 +219,52 @@ fn main() {
         },
         |&(is_short, seed)| {
             let (ctx, sk, peer_nonce) = if is_short {
-                (&short_ctx, &short_key, bob_short_pub)
+                (&short_ctx, &short_key, alice_short_pub)
             } else {
-                (&full_ctx, &full_key, bob_full_pub)
+                (&full_ctx, &full_key, alice_full_pub)
             };
-            let secret = ctx.commit(0, sk, MSG, &mut FixedRng(seed)).unwrap();
-            let nonces = [secret.public_nonce(), peer_nonce];
+            let secret = ctx.commit(1, sk, MSG, &mut FixedRng(seed)).unwrap();
+            let nonces = [peer_nonce, secret.public_nonce()];
             let session = musig2::Session::new(ctx, &nonces, MSG).unwrap();
-            black_box(session.sign(0, sk, secret).unwrap());
+            black_box(session.sign(1, sk, secret).unwrap());
         },
     ));
 
-    // FROST commit + sign across distinct share classes.
-    let (pkg_short, shares_short) = frost::deal(&short_key, 2, 3, &mut FixedRng([5; 64])).unwrap();
-    let (pkg_full, shares_full) = frost::deal(&full_key, 2, 3, &mut FixedRng([5; 64])).unwrap();
-    let peer_short_pub = shares_short[1]
+    // FROST commit + sign with explicit short vs full secret share scalars:
+    // f(x) = a0 + a1*x => share(1) = a0 + a1, share(2) = a0 + 2*a1.
+    let one_key = SigningKey::from_bytes(&fixed_one).unwrap();
+    let pkg_short = frost::PublicKeyPackage::from_commitments(
+        3,
+        &[one_key.verifying_key(), one_key.verifying_key()],
+    )
+    .unwrap();
+    let mut two = [0; 56];
+    two[0] = 2;
+    let mut three = [0; 56];
+    three[0] = 3;
+    let share_short_1 = frost::SecretShare::from_bytes(&pkg_short, 1, &two).unwrap();
+    let share_short_2 = frost::SecretShare::from_bytes(&pkg_short, 2, &three).unwrap();
+
+    let full_a0 = SigningKey::from_bytes(&[0x19; 56]).unwrap();
+    let full_a1 = SigningKey::from_bytes(&[0x11; 56]).unwrap();
+    let pkg_full = frost::PublicKeyPackage::from_commitments(
+        3,
+        &[full_a0.verifying_key(), full_a1.verifying_key()],
+    )
+    .unwrap();
+    let share_full_1 = frost::SecretShare::from_bytes(&pkg_full, 1, &[0x2a; 56]).unwrap();
+    let share_full_2 = frost::SecretShare::from_bytes(&pkg_full, 2, &[0x3b; 56]).unwrap();
+
+    let peer_short_pub = share_short_2
         .commit(MSG, &mut FixedRng([6; 64]))
         .unwrap()
         .public_nonce();
-    let peer_full_pub = shares_full[1]
+    let peer_full_pub = share_full_2
         .commit(MSG, &mut FixedRng([6; 64]))
         .unwrap()
         .public_nonce();
     max_t = max_t.max(sample_pair(
-        "frost commit+sign (short vs full key)",
+        "frost commit+sign (short vs full share)",
         count / 2,
         |s| {
             let mut seed = [0; 64];
@@ -250,9 +273,9 @@ fn main() {
         },
         |&(is_short, seed)| {
             let (pkg, share, peer_nonce) = if is_short {
-                (&pkg_short, &shares_short[0], peer_short_pub)
+                (&pkg_short, &share_short_1, peer_short_pub)
             } else {
-                (&pkg_full, &shares_full[0], peer_full_pub)
+                (&pkg_full, &share_full_1, peer_full_pub)
             };
             let secret = share.commit(MSG, &mut FixedRng(seed)).unwrap();
             let list = [(1, secret.public_nonce()), (2, peer_nonce)];

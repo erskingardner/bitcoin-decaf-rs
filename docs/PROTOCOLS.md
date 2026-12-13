@@ -40,7 +40,7 @@ D_i = dG
 E_i = eG
 ```
 
-The suffixes are single hex bytes. Reject zero nonces. Send `D_i || E_i` in round one, retaining `d,e,C` in one-use state. A signer must match its key, context and both commitments against its own slot before releasing a response. Round two consumes that state, including on error. Reusing the same random input and `extra` in the same context repeats the nonce pair. Mixing a distinct `extra` per attempt hedges against RNG repetition or VM rollback on retries of the same message, while fresh randomness remains mandatory.
+The suffixes are single hex bytes. Reject zero nonces. Send `D_i || E_i` in round one, retaining `d,e,C` in one-use state. A signer must match its key, context and both commitments against its own slot before releasing a response. Round two consumes that state, including on error. Reusing the same random input and `extra` in the same context repeats the nonce pair. Mixing a distinct `extra` per attempt hedges against RNG repetition on retries of the same message, and protects against VM rollback only when `extra` comes from outside the rolled-back state; fresh randomness remains mandatory.
 
 A session may repeat a public nonce pair. A pair carries no proof that its sender knows the secret nonces, so comparing pairs cannot show that slots are independent. A participant that copies another's pair still needs a response that verifies in its own slot. Under a different MuSig2 key or FROST identifier, producing one takes secrets the copier does not hold, so its response fails verification at its own position. MuSig2 slots with the same key accept the same pair and the same response: repeated slots are not independent approvals, and a verified response does not prove that its slot's key holder took part.
 

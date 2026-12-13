@@ -25,6 +25,7 @@ fn split_signed_digit(digit: i8) -> (Choice, u8) {
     (neg, abs)
 }
 
+#[inline(never)]
 fn select(row: &[Affine; 8], digit: i8) -> Affine {
     let (neg, abs) = split_signed_digit(digit);
     let mut out = Affine::IDENTITY;

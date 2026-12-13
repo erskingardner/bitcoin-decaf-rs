@@ -26,7 +26,7 @@ fn signed_digit() -> i8 {
 // For any eight entries and any digit with a table entry, compare the selected
 // entry limb for limb with one chosen by plain branches.
 #[kani::proof]
-#[kani::unwind(9)]
+#[kani::unwind(10)]
 fn table_selection() {
     let row: [Affine; 8] = core::array::from_fn(|_| Affine {
         x: any_fe(),
@@ -61,7 +61,7 @@ fn table_selection() {
 }
 
 #[kani::proof]
-#[kani::unwind(9)]
+#[kani::unwind(10)]
 fn cached_selection() {
     let table: [Cached; 8] = core::array::from_fn(|_| Cached {
         x: any_fe(),
