@@ -64,6 +64,16 @@ pub struct Cached {
     z: Fe,
 }
 
+impl Cached {
+    pub const IDENTITY: Self = Self {
+        x: Fe::ZERO,
+        y: Fe::ONE,
+        xpy: Fe::ONE,
+        dt: Fe::ZERO,
+        z: Fe::ONE,
+    };
+}
+
 /// A normalized (`Z = 1`) point prepared for addition: `(x, y, x + y, d*x*y)`.
 #[derive(Clone, Copy)]
 pub struct Affine {

@@ -331,6 +331,6 @@ impl<'a> Session<'a> {
             terms.verify(partial)?;
             s += partial.0;
         }
-        Signature::checked(self.r, s, &self.public.verifying_key(), self.msg)
+        Signature::checked(&self.r, s, &self.public.verifying_key(), self.msg)
     }
 }
