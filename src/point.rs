@@ -72,6 +72,38 @@ impl Cached {
         dt: Fe::ZERO,
         z: Fe::ONE,
     };
+
+    pub fn neg(&self) -> Self {
+        Self {
+            x: self.x.neg(),
+            y: self.y,
+            xpy: self.y.sub(&self.x),
+            dt: self.dt.neg(),
+            z: self.z,
+        }
+    }
+}
+
+impl ConditionallySelectable for Cached {
+    fn conditional_select(a: &Self, b: &Self, c: Choice) -> Self {
+        Self {
+            x: Fe::conditional_select(&a.x, &b.x, c),
+            y: Fe::conditional_select(&a.y, &b.y, c),
+            xpy: Fe::conditional_select(&a.xpy, &b.xpy, c),
+            dt: Fe::conditional_select(&a.dt, &b.dt, c),
+            z: Fe::conditional_select(&a.z, &b.z, c),
+        }
+    }
+}
+
+impl zeroize::Zeroize for Cached {
+    fn zeroize(&mut self) {
+        self.x.zeroize();
+        self.y.zeroize();
+        self.xpy.zeroize();
+        self.dt.zeroize();
+        self.z.zeroize();
+    }
 }
 
 /// A normalized (`Z = 1`) point prepared for addition: `(x, y, x + y, d*x*y)`.
@@ -538,5 +570,42 @@ mod tests {
         assert_eq!(zeros(&affine), [false; 4]);
         zeroize::Zeroize::zeroize(&mut affine);
         assert_eq!(zeros(&affine), [true; 4]);
+    }
+
+    fn cached_coordinates(p: &Cached) -> [[u8; 56]; 5] {
+        [p.x, p.y, p.xpy, p.dt, p.z].map(|c| c.encode())
+    }
+
+    #[test]
+    fn cached_negation_matches_point_negation() {
+        let g = Point::decode(&GENERATOR_BYTES).unwrap();
+        for p in [Point::IDENTITY, g, g.double()] {
+            assert_eq!(
+                cached_coordinates(&p.cached().neg()),
+                cached_coordinates(&p.neg().cached())
+            );
+        }
+    }
+
+    #[test]
+    fn cached_selection_selects_every_coordinate() {
+        let g = Point::decode(&GENERATOR_BYTES).unwrap();
+        let a = g.cached();
+        let b = g.double().cached();
+        for (i, expected) in [(0, a), (1, b)] {
+            assert_eq!(
+                cached_coordinates(&Cached::conditional_select(&a, &b, Choice::from(i))),
+                cached_coordinates(&expected)
+            );
+        }
+    }
+
+    #[test]
+    fn zeroize_clears_cached_coordinates() {
+        let mut p = Point::decode(&GENERATOR_BYTES).unwrap().double().cached();
+        let zero = [0; 56];
+        assert!(cached_coordinates(&p).iter().all(|c| *c != zero));
+        zeroize::Zeroize::zeroize(&mut p);
+        assert_eq!(cached_coordinates(&p), [zero; 5]);
     }
 }
