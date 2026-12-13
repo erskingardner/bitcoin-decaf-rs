@@ -2,7 +2,7 @@
 //! public inputs and the release check of a response.
 use crate::{
     point::{Affine, Cached, Point},
-    scalar::{Scalar, bytes, secret_bytes},
+    scalar::{HalfScalar, Scalar, bytes, secret_bytes, verification_scalars_vartime},
     table::COMB,
 };
 use subtle::{Choice, ConditionallySelectable, ConstantTimeEq};
@@ -92,20 +92,63 @@ pub fn mul_secret(k: &Scalar, p: &Point) -> Zeroizing<Point> {
 // The release check runs them on a signature's response or a partial response before it is
 // released. A response that fails the check is withheld, so it was recoded here without
 // becoming public. `declassify::Public` lists both kinds of response.
+#[cfg(any(test, feature = "musig2", feature = "frost"))]
 const NAF_LEN: usize = 448;
+// A carry from bit 223 of a full 224-bit integer can become a digit at bit 224.
+const HALF_NAF_LEN: usize = 225;
+const HALF_WNAF_BYTES: usize = (HALF_NAF_LEN + 3).div_ceil(8);
+type HalfWnaf = [u8; HALF_WNAF_BYTES];
 
 // Nonzero width-4 wNAF digits are at least four bits apart. Each byte holds
 // the signed digit in its low nibble and its offset within the block above it.
+#[cfg(any(test, feature = "musig2", feature = "frost"))]
 type Wnaf = [u8; NAF_LEN / 4];
 
 /// Write width-4 wNAF digits into a zero-filled buffer.
+#[cfg(any(test, feature = "musig2", feature = "frost"))]
 #[inline(never)]
 fn wnaf(k: &Scalar, out: &mut Wnaf) {
-    let encoding = bytes(k);
+    for_each_wnaf_digit(&bytes(k), NAF_LEN, |i, low| {
+        out[i / 4] = ((i % 4) as u8) << 4 | low;
+    });
+}
+
+// A digit at bit i is recorded as a marker at i+3 and three payload bits at
+// i..i+2. Its odd low nibble is recovered from the payload by restoring the low
+// one bit. Nonzero digits are at least four bits apart, so the codes never overlap.
+#[inline(never)]
+fn wnaf_half(k: &HalfScalar, out: &mut HalfWnaf) {
+    let mut encoding = [0; 56];
+    encoding[..28].copy_from_slice(k);
+    for_each_wnaf_digit(&encoding, HALF_NAF_LEN, |i, low| {
+        let word = u16::from(8 | (low >> 1)) << (i % 8);
+        out[i / 8] |= word as u8;
+        if i % 8 > 4 {
+            out[i / 8 + 1] |= (word >> 8) as u8;
+        }
+    });
+}
+
+// Read markers in descending bit order, skipping the payload of each one found.
+fn wnaf_half_digit(digits: &HalfWnaf, bit: usize, end: &mut usize) -> i8 {
+    if bit >= *end {
+        return 0;
+    }
+    let word = u16::from_le_bytes([digits[bit / 8], digits[(bit + 3) / 8]]);
+    let code = (word >> (bit % 8)) as u8;
+    if code & 8 == 0 {
+        return 0;
+    }
+    *end = bit.saturating_sub(3);
+    signed_nibble((code << 1) | 1)
+}
+
+#[inline(always)]
+fn for_each_wnaf_digit(encoding: &[u8; 56], len: usize, mut emit: impl FnMut(usize, u8)) {
     let mut i = 0;
     let mut carry = 0;
-    while i < NAF_LEN {
-        let (digit, next, bits) = crate::recoding::wnaf_step(&encoding, i, carry);
+    while i < len {
+        let (digit, next, bits) = crate::recoding::wnaf_step(encoding, i, carry);
         if bits == 1 {
             carry = next;
             i += 1;
@@ -114,12 +157,13 @@ fn wnaf(k: &Scalar, out: &mut Wnaf) {
             // Balance that nibble and advance four bits with its own carry.
             let low = digit & 15;
             carry = (low + 8) >> 4;
-            out[i / 4] = ((i % 4) as u8) << 4 | low as u8;
+            emit(i, low as u8);
             i += 4;
         }
     }
 }
 
+#[cfg(any(test, feature = "musig2", feature = "frost"))]
 fn wnaf_digit(digits: &Wnaf, bit: usize) -> i8 {
     let byte = digits[bit / 4];
     if usize::from(byte >> 4) == bit % 4 {
@@ -143,6 +187,7 @@ fn odd_multiples(p: &Point, out: &mut [Cached; 4]) {
 }
 
 /// Width-4 Strauss pass. The odd multiples of the generator live in the first comb row.
+#[cfg(any(test, feature = "musig2", feature = "frost"))]
 #[inline(never)]
 pub fn mul_base_plus_vartime<const N: usize>(
     g_scalar: &Scalar,
@@ -198,6 +243,89 @@ pub fn mul_base_plus_vartime<const N: usize>(
         }
     }
     if owed != 0 { sum.double_n(owed) } else { sum }
+}
+
+/// Verify sG = R + eP in the prime-order Decaf group using four half-size scalars.
+pub(crate) fn verify_half_size_vartime(s: &Scalar, e: &Scalar, p: &Point, r: &Point) -> bool {
+    if *e == Scalar::ZERO {
+        bool::from(mul_base_vartime(s).ct_eq(r))
+    } else {
+        verify_nonzero_challenge(s, e, p, r)
+    }
+}
+
+// Keep the Straus scratch space off the zero-challenge path.
+#[inline(never)]
+fn verify_nonzero_challenge(s: &Scalar, e: &Scalar, p: &Point, r: &Point) -> bool {
+    // With nonzero v modulo the prime order, multiplying by v preserves the equation
+    // in both directions. Substitute r_coef = v*e mod l and split v*s at bit 224.
+    let (s0, s1, r_coef, v_abs, v_neg) = verification_scalars_vartime(s, e);
+    let mut base_digits = [[0; HALF_WNAF_BYTES]; 2];
+    for (k, digits) in [s0, s1].iter().zip(&mut base_digits) {
+        if *k != [0; 28] {
+            wnaf_half(k, digits);
+        }
+    }
+    let mut point_digits = [[0; HALF_WNAF_BYTES]; 2];
+    let mut tables = [[Cached::IDENTITY; 4]; 2];
+    for ((k, p), (digits, table)) in [(&r_coef, p), (&v_abs, r)]
+        .into_iter()
+        .zip(point_digits.iter_mut().zip(&mut tables))
+    {
+        if *k != [0; 28] && !bool::from(p.is_identity()) {
+            wnaf_half(k, digits);
+            odd_multiples(p, table);
+        }
+    }
+    // Apply the signs of -P and -vR to the digits instead of negating the tables.
+    let signs = [-1, if v_neg { 1 } else { -1 }];
+    let mut sum = Point::IDENTITY;
+    let mut started = false;
+    let mut owed = 0;
+    let mut base_next = [HALF_NAF_LEN; 2];
+    let mut point_next = [HALF_NAF_LEN; 2];
+    for i in (0..HALF_NAF_LEN).rev() {
+        owed += u32::from(started);
+        // Row 7 gives the odd multiples of 2^(32*7) G for the high half.
+        for ((digits, next), row) in base_digits
+            .iter()
+            .zip(&mut base_next)
+            .zip([&COMB[0], &COMB[7]])
+        {
+            let digit = wnaf_half_digit(digits, i, next);
+            if digit != 0 {
+                if owed != 0 {
+                    sum = sum.double_n(owed);
+                    owed = 0;
+                }
+                sum = add_base_digit(&sum, row, digit);
+                started = true;
+            }
+        }
+        for (((digits, next), table), sign) in point_digits
+            .iter()
+            .zip(&mut point_next)
+            .zip(&tables)
+            .zip(signs)
+        {
+            let digit = wnaf_half_digit(digits, i, next) * sign;
+            if digit != 0 {
+                if owed != 0 {
+                    sum = sum.double_n(owed);
+                    owed = 0;
+                }
+                let entry = &table[usize::from(digit.unsigned_abs() / 2)];
+                sum = if digit > 0 {
+                    sum.add_cached(entry)
+                } else {
+                    sum.sub_cached(entry)
+                };
+                started = true;
+            }
+        }
+    }
+    // Any pending doublings preserve both identity and non-identity in this group.
+    bool::from(sum.is_identity())
 }
 
 #[cfg(feature = "musig2")]
@@ -364,6 +492,110 @@ pub(crate) fn sum_products_vartime<T>(
 mod tests {
     use super::*;
     use crate::{hash, point::GENERATOR_BYTES};
+    use crypto_bigint::U448;
+
+    #[test]
+    fn packed_half_wnaf_recovers_every_digit_and_the_top_carry() {
+        let check = |k: HalfScalar| {
+            let mut digits = [0; HALF_WNAF_BYTES];
+            wnaf_half(&k, &mut digits);
+            let mut next = HALF_NAF_LEN;
+            let mut reconstructed = U448::ZERO;
+            let mut previous = HALF_NAF_LEN + 3;
+            for i in (0..HALF_NAF_LEN).rev() {
+                let digit = wnaf_half_digit(&digits, i, &mut next);
+                if digit != 0 {
+                    assert!(digit & 1 != 0 && (-7..=7).contains(&digit));
+                    assert!(previous - i >= 4);
+                    previous = i;
+                }
+                reconstructed = reconstructed.shl_vartime(1);
+                let magnitude = U448::from_u8(digit.unsigned_abs());
+                reconstructed = if digit < 0 {
+                    reconstructed.wrapping_sub(&magnitude)
+                } else {
+                    reconstructed.wrapping_add(&magnitude)
+                };
+            }
+            let mut encoding = [0; 56];
+            encoding[..28].copy_from_slice(&k);
+            assert_eq!(reconstructed, U448::from_le_slice(&encoding), "{k:?}");
+            digits
+        };
+
+        assert_eq!(check([0; 28]), [0; HALF_WNAF_BYTES]);
+        let top = check([0xff; 28]);
+        let mut next = HALF_NAF_LEN;
+        for i in (0..HALF_NAF_LEN).rev() {
+            let expected = match i {
+                224 => 1,
+                0 => -1,
+                _ => 0,
+            };
+            assert_eq!(wnaf_half_digit(&top, i, &mut next), expected, "{i}");
+        }
+
+        // All local windows, including cross-byte codes and terminal carries.
+        for pattern in 0..=u8::MAX {
+            for bit in (0..8).chain(216..224) {
+                let mut k = [0; 28];
+                let [low, high] = (u16::from(pattern) << (bit % 8)).to_le_bytes();
+                k[bit / 8] = low;
+                if let Some(next) = k.get_mut(bit / 8 + 1) {
+                    *next = high;
+                }
+                check(k);
+            }
+        }
+    }
+
+    #[test]
+    fn half_size_verification_matches_full_strauss_on_edges_and_random_cases() {
+        let one = Scalar::ONE;
+        let threshold = Scalar::new(&U448::ONE.shl_vartime(223));
+        let split = Scalar::new(&U448::ONE.shl_vartime(224));
+        let p = generator().double_n(2);
+        let d = Scalar::new(&U448::from_u8(4));
+        let wrong_p = p.add(&generator());
+        let check = |s: &Scalar, e: &Scalar, p: &Point, r: &Point, accepts| {
+            let full = mul_base_plus_vartime(s, &[(-*e, *p)]);
+            assert_eq!(bool::from(full.ct_eq(r)), accepts, "full Strauss");
+            assert_eq!(
+                verify_half_size_vartime(s, e, p, r),
+                accepts,
+                "s={s:?}, e={e:?}"
+            );
+        };
+        let check_response = |s: Scalar, e: Scalar| {
+            let r = mul_base_vartime(&(s - e * d));
+            check(&s, &e, &p, &r, true);
+            check(&(s + one), &e, &p, &r, false);
+            check(&(s - one), &e, &p, &r, false);
+            check(&s, &e, &p, &r.neg(), bool::from(r.is_identity()));
+            check(&s, &e, &wrong_p, &r, e == Scalar::ZERO);
+            let r = mul_base_vartime(&s);
+            check(&s, &e, &Point::IDENTITY, &r, true);
+        };
+        for e in [
+            Scalar::ZERO,
+            one,
+            one + one,
+            threshold - one,
+            threshold,
+            threshold + one,
+            -one,
+            -one - one,
+        ] {
+            for s in [Scalar::ZERO, one, -one, split, split - one] {
+                check_response(s, e);
+            }
+        }
+        for i in 0..64 {
+            let e = *hash::scalar(b"half-size verification challenge", &[&[i]]);
+            let s = *hash::scalar(b"half-size verification response", &[&[i]]);
+            check_response(s, e);
+        }
+    }
 
     #[test]
     fn generator_table_matches_repeated_addition() {

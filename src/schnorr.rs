@@ -109,8 +109,7 @@ impl VerifyingKey {
     /// Verify the Schnorr equation. Variable time on public inputs.
     pub fn verify(&self, msg: &[u8], sig: &Signature) -> Result<(), Error> {
         let e = challenge(&sig.r.bytes, self, msg);
-        let point = group::mul_base_plus_vartime(&sig.s, &[(-e, self.point)]);
-        if bool::from(point.ct_eq(&sig.r.point)) {
+        if group::verify_half_size_vartime(&sig.s, &e, &self.point, &sig.r.point) {
             Ok(())
         } else {
             Err(Error::InvalidSignature)
