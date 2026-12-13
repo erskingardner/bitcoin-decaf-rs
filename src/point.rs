@@ -460,6 +460,31 @@ mod tests {
     }
 
     #[test]
+    fn half_size_verification_treats_two_torsion_as_identity() {
+        use crate::{group, scalar::Scalar};
+
+        let torsion = Point {
+            y: Fe::ONE.neg(),
+            ..Point::IDENTITY
+        };
+        let g = Point::decode(&GENERATOR_BYTES).unwrap();
+        for e in [Scalar::ZERO, Scalar::ONE, -Scalar::ONE] {
+            for (s, accepts) in [(e, true), (e + Scalar::ONE, false)] {
+                let full = group::mul_base_plus_vartime(&s, &[(-e, g)]);
+                assert_eq!(bool::from(full.ct_eq(&torsion)), accepts);
+                assert_eq!(
+                    group::verify_half_size_vartime(&s, &e, &g, &torsion),
+                    accepts
+                );
+            }
+        }
+        assert_eq!(
+            crate::Signature::from_bytes(&[0; 112]),
+            Err(crate::Error::InvalidSignature)
+        );
+    }
+
+    #[test]
     fn projective_scaling_preserves_the_group_element() {
         let g = Point::decode(&GENERATOR_BYTES).unwrap();
         let lambda = Fe::from_u64(7);
