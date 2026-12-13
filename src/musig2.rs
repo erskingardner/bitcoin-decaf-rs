@@ -64,19 +64,37 @@ impl KeyAggContext {
         })
     }
 
-    /// Add a public, canonical scalar tweak. Failure leaves the context unchanged.
+    /// Derive and apply a domain-separated additive tweak bound to the current
+    /// aggregate public key: `t = F("MuSig2-Decaf448/v1/tweak", Q || data)`.
+    /// Failure leaves the context unchanged.
     ///
-    /// Any scalar is accepted. As BIP 327 warns, a tweak that another
-    /// participant was free to choose can undermine the scheme. With two
-    /// distinct keys, the holder of the first can offer the tweak that
-    /// cancels its own weighted key. The aggregate is then exactly the other
-    /// signer's key, and the session output verifies as that signer's
-    /// ordinary signature. Never take a tweak as a bare scalar from a peer.
-    /// Derive it from a hash of [`Self::verifying_key`] as it is before this
-    /// call and other agreed data.
-    pub fn add_tweak(&mut self, input: &[u8]) -> Result<(), Error> {
+    /// Prefer this method over [`Self::add_unvalidated_tweak`]. Binding the tweak
+    /// to [`Self::verifying_key`] prevents a counterparty from choosing a scalar
+    /// that cancels its own share and turns the aggregate into another signer's
+    /// solo or additively derived key.
+    pub fn add_hashed_tweak(&mut self, data: &[u8]) -> Result<(), Error> {
+        let tweak = *hash::scalar(b"MuSig2-Decaf448/v1/tweak", &[&self.public.bytes, data]);
+        self.apply_tweak(tweak)
+    }
+
+    /// Add a raw, public, canonical scalar tweak without hashing it against the
+    /// current aggregate key. Failure leaves the context unchanged.
+    ///
+    /// **Prefer [`Self::add_hashed_tweak`].** Any canonical scalar is accepted,
+    /// and a tweak that another participant was free to choose breaks MuSig2
+    /// unforgeability. With two distinct keys, the holder of the first can offer
+    /// `t = -a_0 * x_0` (or `t = delta - a_0 * x_0` for a known public derivation
+    /// tweak `delta`) so that the aggregate becomes the other signer's solo or
+    /// derived key, and the session output verifies under that key alone. Use this
+    /// method only when the caller derives the scalar under an independent
+    /// specification that hashes [`Self::verifying_key`] before this call.
+    pub fn add_unvalidated_tweak(&mut self, input: &[u8]) -> Result<(), Error> {
         let mut tweak = Scalar::ZERO;
         scalar::parse(input, &mut tweak)?;
+        self.apply_tweak(tweak)
+    }
+
+    fn apply_tweak(&mut self, tweak: Scalar) -> Result<(), Error> {
         self.public = self.public.add_tweak_scalar(&tweak)?;
         self.tweak += tweak;
         Ok(())
@@ -117,11 +135,29 @@ impl KeyAggContext {
         msg: &[u8],
         rng: &mut impl TryCryptoRng,
     ) -> Result<SecretNonce, Error> {
+        self.commit_with_extra(index, key, msg, &[], rng)
+    }
+
+    /// Round one with caller-supplied auxiliary session data (such as a monotonic
+    /// counter or unique session identifier) mixed into nonce derivation.
+    ///
+    /// Mixing a distinct `extra` per attempt hedges against RNG repetition or VM
+    /// rollback across retries of the same message and key context. Still supply
+    /// fresh independent randomness on every call.
+    pub fn commit_with_extra(
+        &self,
+        index: usize,
+        key: &SigningKey,
+        msg: &[u8],
+        extra: &[u8],
+        rng: &mut impl TryCryptoRng,
+    ) -> Result<SecretNonce, Error> {
         self.check(index, key)?;
         SecretNonce::generate(
             b"MuSig2-Decaf448/v1/nonce",
             self.context(index, msg),
             &key.secret,
+            extra,
             rng,
         )
     }
@@ -245,11 +281,11 @@ mod tests {
     fn failed_tweak_leaves_the_context_unchanged() {
         let key = SigningKey::from_bytes(&[1; 56]).unwrap();
         let mut ctx = KeyAggContext::new(&[key.verifying_key()]).unwrap();
-        ctx.add_tweak(&[2; 56]).unwrap();
+        ctx.add_unvalidated_tweak(&[2; 56]).unwrap();
         let (public, tweak) = (ctx.public, ctx.tweak);
         let secret = ctx.keys[0].1 * *key.secret + tweak;
         assert_eq!(
-            ctx.add_tweak(&scalar::bytes(&-secret)),
+            ctx.add_unvalidated_tweak(&scalar::bytes(&-secret)),
             Err(Error::InvalidPoint)
         );
         assert_eq!((ctx.public, ctx.tweak), (public, tweak));

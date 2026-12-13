@@ -26,7 +26,7 @@ fn musig2_aggregate_rejects_cancelling_partial_errors_in_slot_order() {
         let keys: Vec<_> = (1..=count as u8).map(key).collect();
         let public: Vec<_> = keys.iter().map(SigningKey::verifying_key).collect();
         let mut ctx = KeyAggContext::new(&public).unwrap();
-        ctx.add_tweak(&scalar(42)).unwrap();
+        ctx.add_unvalidated_tweak(&scalar(42)).unwrap();
         let secrets: Vec<_> = keys
             .iter()
             .enumerate()

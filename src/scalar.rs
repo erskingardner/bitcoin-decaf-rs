@@ -4,8 +4,8 @@
 //! nothing and leaves the bytes behind, so secrets are not moved. Helpers borrow a secret or
 //! write into storage the caller owns, a function that returns one returns a copy of its own
 //! storage, and what the bignum library returns by value is bound to a local and wiped there.
-use crate::Error;
 use crate::declassify::{Public, declassify};
+use crate::{Error, hash};
 use crypto_bigint::{CheckedSub, U448, const_monty_params, modular::ConstMontyForm};
 use rand_core::TryCryptoRng;
 use subtle::ConstantTimeEq;
@@ -88,10 +88,10 @@ pub fn reduce(wide: &[u8; 112]) -> Zeroizing<Scalar> {
 }
 
 pub fn random(rng: &mut impl TryCryptoRng, out: &mut Scalar) -> Result<(), Error> {
-    let mut wide = Zeroizing::new([0; 112]);
-    rng.try_fill_bytes(&mut *wide)
+    let mut seed = Zeroizing::new([0; 112]);
+    rng.try_fill_bytes(&mut *seed)
         .map_err(|_| Error::Randomness)?;
-    *out = *reduce(&wide);
+    *out = *hash::scalar(b"Decaf448-Scalar/v1/random", &[&*seed]);
     nonzero(out)
 }
 
@@ -232,5 +232,32 @@ mod tests {
         let mut wide = [0; 112];
         wide[56] = 1;
         assert_eq!(*reduce(&wide), power);
+    }
+
+    #[test]
+    fn random_conditions_raw_rng_bytes_through_shake256() {
+        struct Constant(u8);
+        impl rand_core::TryRng for Constant {
+            type Error = core::convert::Infallible;
+            fn try_next_u32(&mut self) -> Result<u32, Self::Error> {
+                unreachable!()
+            }
+            fn try_next_u64(&mut self) -> Result<u64, Self::Error> {
+                unreachable!()
+            }
+            fn try_fill_bytes(&mut self, dst: &mut [u8]) -> Result<(), Self::Error> {
+                dst.fill(self.0);
+                Ok(())
+            }
+        }
+        impl TryCryptoRng for Constant {}
+
+        // Even an all-zero raw draw yields a nonzero conditioned scalar.
+        let mut out = Scalar::ZERO;
+        random(&mut Constant(0), &mut out).unwrap();
+        assert_eq!(
+            out,
+            *hash::scalar(b"Decaf448-Scalar/v1/random", &[&[0; 112]])
+        );
     }
 }

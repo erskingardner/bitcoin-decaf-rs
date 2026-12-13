@@ -31,6 +31,7 @@ compile_error!("bitcoin-decaf supports 32-bit and 64-bit targets only");
 extern crate alloc;
 
 mod declassify;
+pub mod ecdh;
 mod field;
 mod group;
 mod hash;
@@ -57,7 +58,7 @@ pub const SIGNATURE_LEN: usize = 112;
 pub enum Error {
     /// Wrong length or noncanonical scalar.
     InvalidScalar,
-    /// Zero is forbidden for this key, share, tweak, nonce or coefficient.
+    /// Zero is forbidden for this key, share, multiplicative tweak, nonce or coefficient.
     ZeroScalar,
     /// Wrong length, invalid encoding or forbidden identity point.
     InvalidPoint,

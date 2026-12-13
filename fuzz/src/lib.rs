@@ -79,7 +79,7 @@ fn digest(tag: &str, parts: &[&[u8]]) -> [u8; 64] {
 }
 
 /// `F(tag, x)`.
-fn hash_to_scalar(tag: &str, parts: &[&[u8]]) -> DecafScalar {
+pub fn hash_to_scalar(tag: &str, parts: &[&[u8]]) -> DecafScalar {
     let mut wide = WideDecafScalarBytes::default();
     hash(tag, parts).read(&mut wide);
     DecafScalar::from_bytes_mod_order_wide(&wide)
@@ -141,9 +141,17 @@ pub fn sign(secret: &[u8; 56], aux: &[u8; 32], message: &[u8]) -> [u8; 112] {
     respond(k, d, &pk, message)
 }
 
-/// The secret nonce pair of the common multiparty rules for the random string `w`.
-fn nonces(tag: &str, w: &[u8; 64], x: DecafScalar, context: &[u8; 64]) -> [DecafScalar; 2] {
-    [0, 1].map(|i| hash_to_scalar(tag, &[w, &x.to_bytes(), context, &[i]]))
+/// The secret nonce pair of the common multiparty rules for the random string `w`
+/// and optional auxiliary session bytes `extra`.
+fn nonces(
+    tag: &str,
+    w: &[u8; 64],
+    x: DecafScalar,
+    context: &[u8; 64],
+    extra: &[u8],
+) -> [DecafScalar; 2] {
+    let extra_len = (extra.len() as u64).to_le_bytes();
+    [0, 1].map(|i| hash_to_scalar(tag, &[w, &x.to_bytes(), context, &extra_len, extra, &[i]]))
 }
 
 /// The aggregate key and the signature of a MuSig2 session in which slot `i`
@@ -159,6 +167,18 @@ pub fn musig2(
     random: &[[u8; 64]],
     message: &[u8],
 ) -> ([u8; 56], [u8; 112]) {
+    musig2_full(secrets, tweaks, &[], random, &[], message)
+}
+
+/// MuSig2 oracle supporting raw tweaks, chained hashed tweaks and auxiliary nonce salt.
+pub fn musig2_full(
+    secrets: &[[u8; 56]],
+    tweaks: &[[u8; 56]],
+    hashed_tweaks: &[&[u8]],
+    random: &[[u8; 64]],
+    extra: &[u8],
+    message: &[u8],
+) -> ([u8; 56], [u8; 112]) {
     let secrets: Vec<_> = secrets.iter().map(|x| scalar(x).unwrap()).collect();
     let keys: Vec<_> = secrets.iter().map(|x| mul_base(*x)).collect();
     let list = digest("MuSig2-Decaf448/v1/list", &[&keys.concat()]);
@@ -171,12 +191,16 @@ pub fn musig2(
             hash_to_scalar("MuSig2-Decaf448/v1/coefficient", &[&list, key]) * x
         };
     }
+    for data in hashed_tweaks {
+        let current = mul_base(q);
+        q += hash_to_scalar("MuSig2-Decaf448/v1/tweak", &[&current, data]);
+    }
     let pk = mul_base(q);
     let (mut d, mut e) = (DecafScalar::ZERO, DecafScalar::ZERO);
     for (i, (x, w)) in secrets.iter().zip(random).enumerate() {
         let slot = (i as u64).to_le_bytes();
         let context = digest("MuSig2-Decaf448/v1/context", &[&list, &pk, &slot, message]);
-        let [first, second] = nonces("MuSig2-Decaf448/v1/nonce", w, *x, &context);
+        let [first, second] = nonces("MuSig2-Decaf448/v1/nonce", w, *x, &context, extra);
         d += first;
         e += second;
     }
@@ -203,9 +227,20 @@ pub fn frost(
     message: &[u8],
 ) -> ([u8; 64], [u8; 112]) {
     let mut coefficients = vec![scalar(secret).unwrap()];
-    for wide in dealer {
-        coefficients.push(DecafScalar::from_bytes_mod_order_wide(wide.into()));
+    for seed in dealer {
+        coefficients.push(hash_to_scalar("Decaf448-Scalar/v1/random", &[seed]));
     }
+    frost_from_coefficients(&coefficients, n, signers, &[], message)
+}
+
+/// FROST oracle from explicit polynomial coefficients and optional auxiliary nonce salt.
+pub fn frost_from_coefficients(
+    coefficients: &[DecafScalar],
+    n: u16,
+    signers: &[(u16, [u8; 64])],
+    extra: &[u8],
+    message: &[u8],
+) -> ([u8; 64], [u8; 112]) {
     let commitments: Vec<_> = coefficients.iter().map(|a| mul_base(*a)).collect();
     let pk = commitments[0];
     let package = digest(
@@ -224,7 +259,7 @@ pub fn frost(
             "FROST-Decaf448/v1/context",
             &[&package, &id.to_le_bytes(), message],
         );
-        let [d, e] = nonces("FROST-Decaf448/v1/nonce", w, share, &context);
+        let [d, e] = nonces("FROST-Decaf448/v1/nonce", w, share, &context, extra);
         list.extend(x.to_bytes());
         list.extend(mul_base(d));
         list.extend(mul_base(e));

@@ -1,6 +1,6 @@
 use crate::declassify::{Public, declassify};
 use crate::{
-    Error, group, hash,
+    Error, group,
     point::Point,
     scalar::{self, Scalar},
 };
@@ -85,26 +85,6 @@ impl SigningKey {
             secret: secret.clone(),
             public: self.public.negate(),
         }
-    }
-
-    /// Decaf448 key agreement with a dedicated key. Authenticate the peer separately.
-    ///
-    /// Returns 64 bytes of tagged SHAKE256 over the encoded shared point and
-    /// both public keys in lexical order. This construction is specific to this
-    /// crate. Use protocol-specific key separation before traffic encryption.
-    pub fn ecdh(&self, peer: &VerifyingKey) -> Result<Zeroizing<[u8; 64]>, Error> {
-        let shared = group::mul_secret(&self.secret, &peer.point);
-        let mut identity = bool::from(shared.is_identity());
-        declassify(Public::SharedPointIsIdentity, &mut identity);
-        if identity {
-            return Err(Error::InvalidPoint);
-        }
-        let mut encoded = shared.encode();
-        let mut keys = [self.public.bytes, peer.bytes];
-        keys.sort_unstable();
-        let output = hash::hash(b"ECDH-Decaf448/v1", &[&encoded, &keys[0], &keys[1]]);
-        encoded.zeroize();
-        Ok(output.clone())
     }
 }
 

@@ -28,8 +28,8 @@ def stream(start, size):
     return bytes(i % 256 for i in range(start, start + size))
 
 
-def nonce(suite, secret, context, seed):
-    data = stream(seed, 64) + le(secret) + context
+def nonce(suite, secret, context, seed, extra=b""):
+    data = stream(seed, 64) + le(secret) + context + len(extra).to_bytes(8, "little") + extra
     return [hs(suite + "nonce", data + bytes([j])) for j in (0, 1)]
 
 
@@ -58,18 +58,22 @@ def keyagg(keys):
     return digest, coeff, sum(k * a for k, a in zip(keys, coeff)) % L
 
 
-def musig(name, keys, tweak, shown):
+def musig(name, keys, tweak, shown, hashed_tweaks=(), extra=b""):
     """One session. Records the round messages of the slots in shown. Returns what
     another round two over the same key list needs."""
     suite = "MuSig2-Decaf448/v1/"
     digest, coeff, aggregate = keyagg(keys)
-    if tweak:
+    total_tweak = tweak
+    if tweak or hashed_tweaks:
         record(name + ".untweaked", point(aggregate))
-    pk = record(name + ".key", point(aggregate + tweak))
+    for data in hashed_tweaks:
+        current = point(aggregate + total_tweak)
+        total_tweak = (total_tweak + hs(suite + "tweak", current + data)) % L
+    pk = record(name + ".key", point(aggregate + total_tweak))
     pairs = []
     for i, secret in enumerate(keys):
         ctx = h(suite + "context", digest + pk + i.to_bytes(8, "little") + msg, 64)
-        pairs.append(nonce(suite, secret, ctx, 10 + i))
+        pairs.append(nonce(suite, secret, ctx, 10 + i, extra))
         if i in shown:
             record(f"{name}.nonce.{i}", wire(pairs[i]))
 
@@ -79,7 +83,7 @@ def musig(name, keys, tweak, shown):
         # Nobody can be blamed for an identity nonce yet. Continue with R = G, as BIP 327 does.
         r = point((d + b * e) % L or 1)
         c = challenge(r, pk)
-        s = c * tweak
+        s = c * total_tweak
         for i, (k1, k2) in enumerate(nonces):
             z = (k1 + k2 * b + c * keys[i] * coeff[i]) % L
             if i in shown:
@@ -112,7 +116,7 @@ def partially_cancelled(pk, pairs, respond):
         finish(name, r, s, pk)
 
 
-def frost(name, n, coeff, dealt, subset):
+def frost(name, n, coeff, dealt, subset, extra=b""):
     """One session. Records the shares of the identifiers in dealt, which include the signers."""
     suite = "FROST-Decaf448/v1/"
     pk = record(name + ".key", point(coeff[0]))
@@ -125,7 +129,7 @@ def frost(name, n, coeff, dealt, subset):
     pairs = {}
     for i in subset:
         ctx = h(suite + "context", digest + i.to_bytes(2, "little") + msg, 64)
-        pairs[i] = nonce(suite, shares[i], ctx, 70 + i)
+        pairs[i] = nonce(suite, shares[i], ctx, 70 + i, extra)
         record(f"{name}.nonce.{i}", wire(pairs[i]))
     transcript = b"".join(le(i) + wire(pairs[i]) for i in subset)
     prefix = pk + h(suite + "message", msg, 64) + h(suite + "commitments", transcript, 64)
@@ -151,7 +155,7 @@ def arithmetic():
         record(f"key.{i}", le(k) + point(k))
     for i in range(8):
         data = stream(i * 19, 112)
-        k = int.from_bytes(data, "little") % L
+        k = hs("Decaf448-Scalar/v1/random", data)
         record(f"random.{i}", le(k) + point(k))
     a, b = L - 23, 2**445 + 12345
     public = sorted([point(a), point(b)])
@@ -193,13 +197,16 @@ partially_cancelled(*musig_fixture)
 # No tweak and 258 slots, so the last two need a second index byte. Three copies of the first
 # key precede the second distinct one, which then recurs.
 musig("MuSig2.wide", [5, 5, 5, 7, 11, 7] * 43, 0, [257])
+musig("MuSig2.hashed", [3, 9], 0, range(2), hashed_tweaks=(b"tapscript", b"epoch-1"), extra=b"session-42")
 # No key differs from the first, so no coefficient is one. That holds for a lone signer too.
 for count in (1, 3):
     record(f"MuSig2.equal.{count}.key", point(keyagg([5] * count)[2]))
 for repeated in (5, 7):
     record(f"MuSig2.repeated.{repeated}.key", point(keyagg([5, 7, repeated])[2]))
-frost("FROST", 5, [23] + [int.from_bytes(stream(i, 112), "little") % L for i in (31, 143)],
+frost("FROST", 5, [23] + [hs("Decaf448-Scalar/v1/random", stream(i, 112)) for i in (31, 143)],
       range(1, 6), [1, 3, 5])
+frost("FROST.extra", 5, [23] + [hs("Decaf448-Scalar/v1/random", stream(i, 112)) for i in (31, 143)],
+      [1, 3, 5], [1, 3, 5], extra=b"attempt-7")
 # Threshold two with three signers. The count and two identifiers need a second byte.
 frost("FROST.wide", 65535, [29, 31], [1, 256, 65535], [1, 256, 65535])
 arithmetic()

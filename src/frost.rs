@@ -29,10 +29,14 @@ pub struct PublicKeyPackage {
 
 impl PublicKeyPackage {
     /// Import authenticated commitments. Their count sets the threshold.
+    ///
     /// This suite requires every coefficient commitment to be non-identity.
-    /// Import does not test the polynomial. No check of public commitments
-    /// can show that its coefficients are independent and secret.
-    /// The caller must establish the dealer or external setup's trustworthiness.
+    /// Import does not test the polynomial: no check of public commitments can
+    /// show that its coefficients are independent and secret. The caller must
+    /// establish the dealer or external setup's trustworthiness, enforce proofs
+    /// of possession on the group key when using an external DKG (to prevent
+    /// Pedersen/GJKR key-biasing), and bound `n` and `commitments.len()` before
+    /// signing because [`Session::new`] performs `O(k^2 + kt)` work.
     pub fn from_commitments(n: u16, commitments: &[VerifyingKey]) -> Result<Self, Error> {
         if !(2..=usize::from(n)).contains(&commitments.len()) {
             return Err(Error::InvalidCount);
@@ -155,10 +159,26 @@ impl SecretShare {
     /// Round one. Generate fresh one-time nonces for an approved message.
     /// The final signing subset is selected in round two.
     pub fn commit(&self, msg: &[u8], rng: &mut impl TryCryptoRng) -> Result<SecretNonce, Error> {
+        self.commit_with_extra(msg, &[], rng)
+    }
+
+    /// Round one with caller-supplied auxiliary session data (such as a monotonic
+    /// counter or unique session identifier) mixed into nonce derivation.
+    ///
+    /// Mixing a distinct `extra` per attempt hedges against RNG repetition or VM
+    /// rollback across retries of the same message and package. Still supply fresh
+    /// independent randomness on every call.
+    pub fn commit_with_extra(
+        &self,
+        msg: &[u8],
+        extra: &[u8],
+        rng: &mut impl TryCryptoRng,
+    ) -> Result<SecretNonce, Error> {
         SecretNonce::generate(
             b"FROST-Decaf448/v1/nonce",
             self.context(msg),
             &self.secret,
+            extra,
             rng,
         )
     }

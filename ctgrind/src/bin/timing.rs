@@ -1,13 +1,36 @@
 //! Local timing diagnostic. Use a quiet host, a release build and synthetic keys only.
-use bitcoin_decaf::SigningKey;
+use bitcoin_decaf::{
+    SigningKey, ecdh, frost, musig2,
+    rand_core::{TryCryptoRng, TryRng},
+};
 use shake::{ExtendableOutput, Shake256, Update, XofReader};
 use std::hint::black_box;
 use std::time::Instant;
 
 type Input = [u8; 56];
 const LIMIT: f64 = 4.5;
+const MSG: &[u8] = b"timing diagnostic message";
 
-fn measure(input: &Input, operation: &impl Fn(&Input)) -> f64 {
+struct FixedRng([u8; 64]);
+
+impl TryRng for FixedRng {
+    type Error = core::convert::Infallible;
+    fn try_next_u32(&mut self) -> Result<u32, Self::Error> {
+        unreachable!()
+    }
+    fn try_next_u64(&mut self) -> Result<u64, Self::Error> {
+        unreachable!()
+    }
+    fn try_fill_bytes(&mut self, dst: &mut [u8]) -> Result<(), Self::Error> {
+        for (slot, &b) in dst.iter_mut().zip(self.0.iter().cycle()) {
+            *slot = b;
+        }
+        Ok(())
+    }
+}
+impl TryCryptoRng for FixedRng {}
+
+fn measure<T>(input: &T, operation: &impl Fn(&T)) -> f64 {
     let start = Instant::now();
     operation(black_box(input));
     start.elapsed().as_nanos() as f64
@@ -21,27 +44,27 @@ fn paired_t(diffs: &[f64]) -> f64 {
     mean / (variance / n).sqrt()
 }
 
-// Randomize order within pairs to limit drift. Both classes use the same
-// operation on stack-resident bytes. Generate inputs outside timed intervals.
-fn sample(name: &str, count: usize, operation: impl Fn(&Input)) -> f64 {
+// Randomize order within pairs to limit drift. Inputs are generated outside timed intervals.
+fn sample_pair<T>(
+    name: &str,
+    count: usize,
+    mut make_pair: impl FnMut(&mut shake::Shake256Reader) -> (T, T),
+    operation: impl Fn(&T),
+) -> f64 {
     let mut h = Shake256::default();
-    h.update(b"bitcoin-decaf timing diagnostic v1");
+    h.update(b"bitcoin-decaf timing diagnostic v2");
     h.update(name.as_bytes());
     let mut stream = h.finalize_xof();
-    let mut fixed = [0; 56];
-    fixed[0] = 1;
     let mut diffs = Vec::with_capacity(count);
     for i in 0..count + 128 {
-        let mut random = [0; 56];
-        stream.read(&mut random);
-        random[55] &= 63;
+        let (a, b) = make_pair(&mut stream);
         let mut order = [0];
         stream.read(&mut order);
         let diff = if order[0] & 1 == 0 {
-            measure(&fixed, &operation) - measure(&random, &operation)
+            measure(&a, &operation) - measure(&b, &operation)
         } else {
-            let b = measure(&random, &operation);
-            measure(&fixed, &operation) - b
+            let second = measure(&b, &operation);
+            measure(&a, &operation) - second
         };
         if i >= 128 {
             diffs.push(diff);
@@ -59,6 +82,26 @@ fn sample(name: &str, count: usize, operation: impl Fn(&Input)) -> f64 {
     raw.abs().max(clipped.abs())
 }
 
+fn random_scalar(stream: &mut shake::Shake256Reader) -> Input {
+    let mut out = [0; 56];
+    stream.read(&mut out);
+    out[55] &= 63;
+    if out == [0; 56] {
+        out[0] = 1;
+    }
+    out
+}
+
+/// Minerva / TPM-FAIL style short scalar: top 28 bytes are zero.
+fn short_scalar(stream: &mut shake::Shake256Reader) -> Input {
+    let mut out = [0; 56];
+    stream.read(&mut out[..28]);
+    if out == [0; 56] {
+        out[0] = 1;
+    }
+    out
+}
+
 fn derive(bytes: &Input) {
     drop(black_box(SigningKey::from_bytes(bytes).unwrap()));
 }
@@ -72,20 +115,154 @@ fn main() {
         .map(|s| s.parse().unwrap())
         .unwrap_or(20_000);
     assert!((1_000..=10_000_000).contains(&count));
-    let control = sample("intentional extra derivation", 512, |bytes| {
-        derive(bytes);
-        if bytes[55] != 0 {
+
+    let mut fixed_one = [0; 56];
+    fixed_one[0] = 1;
+    let control = sample_pair(
+        "intentional extra derivation",
+        512,
+        |s| (fixed_one, random_scalar(s)),
+        |bytes| {
             derive(bytes);
-        }
-    });
-    let public = SigningKey::from_bytes(&[7; 56]).unwrap().verifying_key();
-    let base = sample("fixed base", count, derive);
-    let variable = sample("variable base", count, |bytes| {
-        black_box(public.mul_tweak(bytes).unwrap());
-    });
+            if bytes[55] != 0 {
+                derive(bytes);
+            }
+        },
+    );
     assert!(control >= LIMIT, "positive control was silent");
+
+    let public = SigningKey::from_bytes(&[7; 56]).unwrap().verifying_key();
+    let ecdh_peer = ecdh::SecretKey::from_bytes(&[7; 56]).unwrap().public_key();
+    let mut max_t = 0.0f64;
+
+    max_t = max_t.max(sample_pair(
+        "fixed base (1 vs random)",
+        count,
+        |s| (fixed_one, random_scalar(s)),
+        derive,
+    ));
+    max_t = max_t.max(sample_pair(
+        "fixed base (leading-zero vs full)",
+        count,
+        |s| (short_scalar(s), random_scalar(s)),
+        derive,
+    ));
+    max_t = max_t.max(sample_pair(
+        "variable base (1 vs random)",
+        count,
+        |s| (fixed_one, random_scalar(s)),
+        |bytes| {
+            black_box(public.mul_tweak(bytes).unwrap());
+        },
+    ));
+    max_t = max_t.max(sample_pair(
+        "variable base (leading-zero vs full)",
+        count,
+        |s| (short_scalar(s), random_scalar(s)),
+        |bytes| {
+            black_box(public.mul_tweak(bytes).unwrap());
+        },
+    ));
+    max_t = max_t.max(sample_pair(
+        "ecdh (leading-zero vs full)",
+        count,
+        |s| {
+            (
+                ecdh::SecretKey::from_bytes(&short_scalar(s)).unwrap(),
+                ecdh::SecretKey::from_bytes(&random_scalar(s)).unwrap(),
+            )
+        },
+        |sk| {
+            black_box(sk.diffie_hellman(&ecdh_peer).unwrap());
+        },
+    ));
+    max_t = max_t.max(sample_pair(
+        "schnorr sign_with_aux (leading-zero key vs full)",
+        count,
+        |s| {
+            let mut aux = [0; 32];
+            s.read(&mut aux);
+            (
+                (SigningKey::from_bytes(&short_scalar(s)).unwrap(), aux),
+                (SigningKey::from_bytes(&random_scalar(s)).unwrap(), aux),
+            )
+        },
+        |(sk, aux)| {
+            black_box(sk.sign_with_aux(MSG, aux).unwrap());
+        },
+    ));
+
+    // MuSig2 commit + sign across distinct RNG/key classes.
+    let bob = SigningKey::from_bytes(&[9; 56]).unwrap();
+    let short_key = SigningKey::from_bytes(&fixed_one).unwrap();
+    let full_key = SigningKey::from_bytes(&[0x2a; 56]).unwrap();
+    let short_ctx =
+        musig2::KeyAggContext::new(&[short_key.verifying_key(), bob.verifying_key()]).unwrap();
+    let full_ctx =
+        musig2::KeyAggContext::new(&[full_key.verifying_key(), bob.verifying_key()]).unwrap();
+    let bob_short_pub = short_ctx
+        .commit(1, &bob, MSG, &mut FixedRng([3; 64]))
+        .unwrap()
+        .public_nonce();
+    let bob_full_pub = full_ctx
+        .commit(1, &bob, MSG, &mut FixedRng([3; 64]))
+        .unwrap()
+        .public_nonce();
+    max_t = max_t.max(sample_pair(
+        "musig2 commit (short vs full key)",
+        count / 2,
+        |s| {
+            let mut seed = [0; 64];
+            s.read(&mut seed);
+            ((true, seed), (false, seed))
+        },
+        |&(is_short, seed)| {
+            let (ctx, sk, peer_nonce) = if is_short {
+                (&short_ctx, &short_key, bob_short_pub)
+            } else {
+                (&full_ctx, &full_key, bob_full_pub)
+            };
+            let secret = ctx.commit(0, sk, MSG, &mut FixedRng(seed)).unwrap();
+            let nonces = [secret.public_nonce(), peer_nonce];
+            let session = musig2::Session::new(ctx, &nonces, MSG).unwrap();
+            black_box(session.sign(0, sk, secret).unwrap());
+        },
+    ));
+
+    // FROST commit + sign across distinct share classes.
+    let (pkg_short, shares_short) = frost::deal(&short_key, 2, 3, &mut FixedRng([5; 64])).unwrap();
+    let (pkg_full, shares_full) = frost::deal(&full_key, 2, 3, &mut FixedRng([5; 64])).unwrap();
+    let peer_short_pub = shares_short[1]
+        .commit(MSG, &mut FixedRng([6; 64]))
+        .unwrap()
+        .public_nonce();
+    let peer_full_pub = shares_full[1]
+        .commit(MSG, &mut FixedRng([6; 64]))
+        .unwrap()
+        .public_nonce();
+    max_t = max_t.max(sample_pair(
+        "frost commit+sign (short vs full key)",
+        count / 2,
+        |s| {
+            let mut seed = [0; 64];
+            s.read(&mut seed);
+            ((true, seed), (false, seed))
+        },
+        |&(is_short, seed)| {
+            let (pkg, share, peer_nonce) = if is_short {
+                (&pkg_short, &shares_short[0], peer_short_pub)
+            } else {
+                (&pkg_full, &shares_full[0], peer_full_pub)
+            };
+            let secret = share.commit(MSG, &mut FixedRng(seed)).unwrap();
+            let list = [(1, secret.public_nonce()), (2, peer_nonce)];
+            let session = frost::Session::new(pkg, &list, MSG).unwrap();
+            black_box(session.sign(share, secret).unwrap());
+        },
+    ));
+
     assert!(
-        base < LIMIT && variable < LIMIT,
-        "timing signal needs investigation"
+        max_t < LIMIT,
+        "timing signal needs investigation: {max_t:.3}"
     );
 }

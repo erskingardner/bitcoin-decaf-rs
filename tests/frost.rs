@@ -414,3 +414,46 @@ fn sparse_multibyte_identifiers() {
         .verify(MSG, &session.aggregate(&partials).unwrap())
         .unwrap();
 }
+
+#[test]
+fn python_transcript_with_extra_nonce_salt() {
+    let (public, shares) = deal(&key(23), 3, 5, &mut Fixture(31)).unwrap();
+    let subset = [&shares[0], &shares[2], &shares[4]];
+    let extra = b"attempt-7";
+    let secrets = subset.map(|s| {
+        s.commit_with_extra(MSG, extra, &mut Fixture(70 + s.identifier() as u8))
+            .unwrap()
+    });
+    // Distinct extra salt separates retries even when RNG output repeats on the same message.
+    let without_extra = subset[0].commit(MSG, &mut Fixture(71)).unwrap();
+    assert_ne!(secrets[0].public_nonce(), without_extra.public_nonce());
+    let list: Vec<_> = subset
+        .iter()
+        .zip(&secrets)
+        .map(|(s, n)| {
+            let id = s.identifier();
+            assert_eq!(
+                n.public_nonce().to_bytes().as_slice(),
+                vector(&format!("FROST.extra.nonce.{id}"))
+            );
+            (id, n.public_nonce())
+        })
+        .collect();
+    let session = Session::new(&public, &list, MSG).unwrap();
+    let partials: Vec<_> = subset
+        .iter()
+        .zip(secrets)
+        .map(|(s, nonce)| {
+            let id = s.identifier();
+            let p = session.sign(s, nonce).unwrap();
+            assert_eq!(
+                p.to_bytes().as_slice(),
+                vector(&format!("FROST.extra.partial.{id}"))
+            );
+            (id, p)
+        })
+        .collect();
+    let sig = session.aggregate(&partials).unwrap();
+    assert_eq!(sig.to_bytes().as_slice(), vector("FROST.extra.signature"));
+    public.verifying_key().verify(MSG, &sig).unwrap();
+}

@@ -37,10 +37,11 @@ Run `cargo run --locked --example cooperative` for [both multiparty protocols](e
 
 | API | What it provides |
 | --- | --- |
-| `SigningKey`, `VerifyingKey` | Key generation, canonical parsing and serialization, additive and multiplicative tweaks, negation, public key sums and Decaf448 key agreement |
+| `SigningKey`, `VerifyingKey` | Key generation, canonical parsing and serialization, additive and multiplicative tweaks, negation and public key sums |
+| `ecdh` | Dedicated Decaf448 key agreement (`SecretKey`, `PublicKey`), type-separated from signing keys |
 | `Signature`, `verify_batch` | Single signing with auxiliary randomness, verification and randomized batch verification |
-| `musig2` | Ordered key aggregation, additive tweaks, two-nonce signing, partial verification and checked aggregation |
-| `frost` | Trusted-dealer t-of-n sharing, verified import against public polynomial commitments, subset signing, partial verification and checked aggregation |
+| `musig2` | Ordered key aggregation, hashed and raw additive tweaks, two-nonce signing with optional session salt, partial verification and checked aggregation |
+| `frost` | Trusted-dealer t-of-n sharing, verified import against public polynomial commitments, subset signing with optional session salt, partial verification and checked aggregation |
 
 The crate targets Rust 1.87 or later and uses `no_std`. Both default features, `musig2` and `frost`, enable `alloc`. Applications can enable `alloc` separately to use adaptive batch verification with scratch space proportional to the batch size. With `default-features = false` and no features enabled, the core needs no heap. Batch verification then processes 8 items at a time using eight point buckets and packed scalar digits.
 
@@ -59,7 +60,7 @@ bitcoin-decaf = { path = "../bitcoin-decaf-rs", default-features = false, featur
 
 The optional `compact-tables` feature reduces the read-only fixed-base table from 28 KiB (14 rows of eight affine entries) to 8 KiB (four rows). The smaller table fits within the shared flash cache capacity of the ESP32-C3 (16 KiB) and ESP32-C6 (32 KiB). Secret fixed-base multiplication uses one point accumulator instead of eight, saving about 1.8 KiB of accumulator storage at the cost of 80 additional point doublings. Actual stack usage depends on the target and compiler. [ESP32-C3 technical reference manual](https://documentation.espressif.com/esp32-c3_technical_reference_manual_en.pdf), [ESP32-C6 datasheet](https://documentation.espressif.com/esp32-C6_datasheet_en.pdf)
 
-The example adapts an `esp-hal` 1.1.1 TRNG to the crate's re-exported `rand_core` 0.10 traits. Enable the HAL's `unstable` feature and the feature for your chip. Keep the ADC-backed entropy source alive while generating random bytes. [`esp-hal` TRNG documentation](https://docs.espressif.com/projects/rust/esp-hal/1.1.1/esp32c3/esp_hal/rng/struct.Trng.html)
+The example adapts an `esp-hal` 1.1.1 TRNG to the crate's re-exported `rand_core` 0.10 traits. Enable the HAL's `unstable` feature and the feature for your chip. Keep the ADC-backed entropy source alive while generating random bytes, and avoid sampling application ADC channels concurrently with `TrngSource`. With Wi-Fi/BLE disabled, ESP32-C3/C6 hardware RNG relies on SAR ADC noise that can degrade or saturate under noisy power rails; although this crate conditions RNG draws through SHAKE256 for keys, dealer polynomials and nonces, production firmware should health-check hardware entropy and feed it into a dedicated CSPRNG/DRBG (and pair multiparty retries with a persistent monotonic counter via `commit_with_extra`). [`esp-hal` TRNG documentation](https://docs.espressif.com/projects/rust/esp-hal/1.1.1/esp32c3/esp_hal/rng/struct.Trng.html)
 
 ```rust
 use bitcoin_decaf::{

@@ -34,7 +34,7 @@ fn rustcrypto_group_and_scalars() {
     for _ in 0..256 {
         let mut wide = WideDecafScalarBytes::default();
         data.read(&mut wide);
-        let x = DecafScalar::from_bytes_mod_order_wide(&wide);
+        let x = bitcoin_decaf_fuzz::hash_to_scalar("Decaf448-Scalar/v1/random", &[&wide]);
         let key = SigningKey::generate(&mut Stream(wide.into())).unwrap();
         assert_eq!(key.to_bytes().as_slice(), x.to_repr().as_slice());
         let expected = DecafPoint::GENERATOR * x;
@@ -147,15 +147,58 @@ fn specification_oracle_matches_python_references() {
         assert_eq!(key.as_slice(), vector(format!("MuSig2.equal.{count}.key")));
     }
 
-    // The second has 65535 participants and two identifiers above 255.
-    for (name, n, secret, dealer, signers) in [
-        ("FROST", 5, 23, vec![stream(31), stream(143)], [1, 3, 5]),
-        ("FROST.wide", 65535, 29, vec![small(31)], [1, 256, 65535]),
-    ] {
-        let signers = signers.map(|id| (id, stream(70 + usize::from(id))));
-        let (package, signature) =
-            bitcoin_decaf_fuzz::frost(&small(secret), &dealer, n, &signers, message);
-        assert_eq!(package.as_slice(), vector(format!("{name}.package")));
-        assert_eq!(signature.as_slice(), vector(format!("{name}.signature")));
+    // Hashed tweaks + non-empty extra salt.
+    {
+        let secrets = [small(3), small(9)];
+        let random = [stream(10), stream(11)];
+        let (key, signature) = bitcoin_decaf_fuzz::musig2_full(
+            &secrets,
+            &[],
+            &[b"tapscript", b"epoch-1"],
+            &random,
+            b"session-42",
+            message,
+        );
+        assert_eq!(key.as_slice(), vector("MuSig2.hashed.key".into()));
+        assert_eq!(
+            signature.as_slice(),
+            vector("MuSig2.hashed.signature".into())
+        );
     }
+
+    // The second has 65535 participants and two identifiers above 255.
+    let (package, signature) = bitcoin_decaf_fuzz::frost(
+        &small(23),
+        &[stream(31), stream(143)],
+        5,
+        &[1, 3, 5].map(|id| (id, stream(70 + usize::from(id)))),
+        message,
+    );
+    assert_eq!(package.as_slice(), vector("FROST.package".into()));
+    assert_eq!(signature.as_slice(), vector("FROST.signature".into()));
+
+    let (package, signature) = bitcoin_decaf_fuzz::frost_from_coefficients(
+        &[DecafScalar::from(29u16), DecafScalar::from(31u16)],
+        65535,
+        &[1, 256, 65535].map(|id| (id, stream(70 + usize::from(id)))),
+        &[],
+        message,
+    );
+    assert_eq!(package.as_slice(), vector("FROST.wide.package".into()));
+    assert_eq!(signature.as_slice(), vector("FROST.wide.signature".into()));
+
+    let coeffs = [
+        DecafScalar::from(23u16),
+        bitcoin_decaf_fuzz::hash_to_scalar("Decaf448-Scalar/v1/random", &[&stream::<112>(31)]),
+        bitcoin_decaf_fuzz::hash_to_scalar("Decaf448-Scalar/v1/random", &[&stream::<112>(143)]),
+    ];
+    let (package, signature) = bitcoin_decaf_fuzz::frost_from_coefficients(
+        &coeffs,
+        5,
+        &[1, 3, 5].map(|id| (id, stream(70 + usize::from(id)))),
+        b"attempt-7",
+        message,
+    );
+    assert_eq!(package.as_slice(), vector("FROST.extra.package".into()));
+    assert_eq!(signature.as_slice(), vector("FROST.extra.signature".into()));
 }

@@ -79,7 +79,12 @@ impl SigningKey {
     }
 
     /// Sign using explicit auxiliary randomness. All zeros gives deterministic
-    /// signatures. Prefer fresh randomness for additional side-channel protection.
+    /// signatures.
+    ///
+    /// Prefer [`Self::sign`] with fresh randomness in production. Purely
+    /// deterministic signing (`aux = [0; 32]`) is vulnerable to differential
+    /// fault attacks if a fault bypasses or leaks through the release check,
+    /// which runs the variable-time verifier even on a response it withholds.
     #[inline(never)]
     pub fn sign_with_aux(&self, msg: &[u8], aux: &[u8; 32]) -> Result<Signature, Error> {
         let pk = self.verifying_key();

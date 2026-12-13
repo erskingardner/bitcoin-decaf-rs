@@ -119,8 +119,13 @@ pub fn check(fe: &Methods, point: &Methods) {
         Self::conditional_select(self, &self.neg(), self.is_negative())
     });
     require_body!(fe, "Fe.conditional_select", (a: &Self, b: &Self, choice: Choice), {
+        let choice = Choice::from(choice.unwrap_u8());
         let mut out = [0; LIMBS];
-        fiat_p448_selectznz(&mut out, choice.unwrap_u8(), &a.0.0, &b.0.0);
+        let mut i = 0;
+        while i < LIMBS {
+            out[i] = ConditionallySelectable::conditional_select(&a.0.0[i], &b.0.0[i], choice);
+            i += 1;
+        }
         Self(Tight(out))
     });
     for name in fe.keys() {
