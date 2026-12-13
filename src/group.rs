@@ -3,12 +3,14 @@
 use crate::{
     point::{Affine, Cached, Point},
     scalar::{HalfScalar, Scalar, bytes, secret_bytes, verification_scalars_vartime},
-    table::COMB,
+    table::{COMB, HALF_BASE_ROW},
 };
 #[cfg(feature = "alloc")]
 use alloc::{vec, vec::Vec};
 use subtle::{Choice, ConditionallySelectable, ConstantTimeEq};
 use zeroize::{Zeroize, Zeroizing};
+
+const COMB_COLUMNS: usize = 112 / COMB.len();
 
 #[cfg(any(test, feature = "musig2"))]
 pub fn generator() -> Point {
@@ -54,6 +56,7 @@ fn select_cached(table: &[Cached; 8], digit: i8) -> Cached {
 ///
 /// The accumulators and arithmetic temporaries are wiped before returning a copy of the sum.
 /// See the note on secrets in `scalar`.
+#[cfg(not(feature = "compact-tables"))]
 #[inline(never)]
 pub fn mul_base(k: &Scalar) -> Zeroizing<Point> {
     // Signed radix 16. The top nibble is at most 3 before carry since k < 2^446.
@@ -83,6 +86,30 @@ pub fn mul_base(k: &Scalar) -> Zeroizing<Point> {
         next.zeroize();
     }
     acc.zeroize();
+    sum.clone()
+}
+
+/// Digit 28w+col weights row w in column col. Evaluate the columns by Horner's rule.
+#[cfg(feature = "compact-tables")]
+#[inline(never)]
+pub fn mul_base(k: &Scalar) -> Zeroizing<Point> {
+    let mut digits = Zeroizing::new([0i8; 112]);
+    crate::recoding::radix16(&secret_bytes(k), &mut digits);
+    let mut sum = Zeroizing::new(Point::IDENTITY);
+    for col in (0..COMB_COLUMNS).rev() {
+        if col != COMB_COLUMNS - 1 {
+            let mut shifted = sum.double_n(4);
+            *sum = shifted;
+            shifted.zeroize();
+        }
+        for (w, row) in COMB.iter().enumerate() {
+            let mut selected = select(row, digits[COMB_COLUMNS * w + col]);
+            let mut next = sum.add_affine(&selected);
+            selected.zeroize();
+            *sum = next;
+            next.zeroize();
+        }
+    }
     sum.clone()
 }
 
@@ -318,11 +345,11 @@ fn verify_nonzero_challenge(s: &Scalar, e: &Scalar, p: &Point, r: &Point) -> boo
     let mut point_next = [HALF_NAF_LEN; 2];
     for i in (0..HALF_NAF_LEN).rev() {
         owed += u32::from(started);
-        // Row 7 gives the odd multiples of 2^(32*7) G for the high half.
+        // The second row used here gives the odd multiples of 2^224 G for the high half.
         for ((digits, next), row) in base_digits
             .iter()
             .zip(&mut base_next)
-            .zip([&COMB[0], &COMB[7]])
+            .zip([&COMB[0], &COMB[HALF_BASE_ROW]])
         {
             let digit = wnaf_half_digit(digits, i, next);
             if digit != 0 {
@@ -394,19 +421,19 @@ fn add_base_digit(sum: &Point, row: &[Affine; 8], digit: i8) -> Point {
     }
 }
 
-/// Evaluate the comb a row of digits at a time in Horner order.
+/// Evaluate the comb one column at a time in Horner order.
 #[inline(never)]
 pub fn mul_base_vartime(k: &Scalar) -> Point {
     let mut digits = [0; 112];
     crate::recoding::radix16(&bytes(k), &mut digits);
     let mut sum = Point::IDENTITY;
     let mut started = false;
-    for r in (0..8).rev() {
+    for col in (0..COMB_COLUMNS).rev() {
         if started {
             sum = sum.double_n(4);
         }
         for (w, row) in COMB.iter().enumerate() {
-            let digit = digits[8 * w + r];
+            let digit = digits[COMB_COLUMNS * w + col];
             if digit != 0 {
                 sum = add_base_digit(&sum, row, digit);
                 started = true;
@@ -753,7 +780,7 @@ mod tests {
                 assert_eq!(p.normalized().as_point().encode(), p.encode());
                 p = p.add(&base);
             }
-            base = base.double_n(32);
+            base = base.double_n(4 * COMB_COLUMNS as u32);
         }
     }
 

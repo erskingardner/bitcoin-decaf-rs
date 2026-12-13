@@ -17,6 +17,7 @@ test = false
 [features]
 default = ["musig2", "frost"]
 alloc = []
+compact-tables = []
 musig2 = ["alloc"]
 frost = ["alloc"]
 

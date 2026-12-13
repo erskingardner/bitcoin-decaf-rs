@@ -4,8 +4,24 @@
 //! unaudited. Do not use them to secure funds. See the protocol specification
 //! and security notes in the repository before integrating.
 //!
-//! Disabling default features keeps Schnorr allocation-free. The `alloc` feature
-//! accelerates batch verification and is enabled by the multiparty modules.
+//! # Embedded targets
+//!
+//! This `no_std` crate supports 32-bit and 64-bit targets. Set `default-features = false`
+//! for heap-free Schnorr signing and verification, including batch verification.
+//! The `alloc` feature accelerates batch verification and is enabled by the default
+//! `musig2` and `frost` features. On bare metal these features require the firmware
+//! to provide a global allocator.
+//!
+//! The optional `compact-tables` feature uses an 8 KiB fixed-base table and a single
+//! point accumulator. The default table uses 28 KiB and evaluates secret scalars with
+//! eight accumulators and fewer doublings. Both variants reuse the table for the
+//! low and high halves of Schnorr verification.
+//!
+//! Supply a [`rand_core::TryCryptoRng`] for key generation, signing and randomized
+//! batch verification. The [embedded example] in the repository adapts an
+//! ADC-backed ESP32 hardware TRNG to the re-exported `rand_core` 0.10 traits.
+//!
+//! [embedded example]: https://github.com/erskingardner/bitcoin-decaf-rs#embedded-targets
 #![no_std]
 
 #[cfg(not(any(target_pointer_width = "32", target_pointer_width = "64")))]

@@ -46,6 +46,7 @@ CARGO_TARGET_WASM32_WASIP1_RUNNER="node scripts/wasi.mjs" \
 cargo check --locked --no-default-features --target thumbv7em-none-eabihf \
   --target aarch64-unknown-none --target wasm32-unknown-unknown
 scripts/ctgrind.sh
+scripts/ctgrind.sh --features compact-tables
 scripts/fuzz-smoke.sh 60
 ```
 

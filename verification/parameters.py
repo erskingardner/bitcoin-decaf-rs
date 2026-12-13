@@ -70,8 +70,10 @@ require(powers[None] == (p-3)//4, "inverse square-root exponent")
 # Edwards -> Montgomery (U,V) -> short a1=a3=a6=0 Weierstrass (B U,B² V).
 # A representative may differ by 2-torsion. Doubling removes that ambiguity.
 table = (src / "table.rs").read_text()
-x, y = map(le, capture(r'\bstatic COMB:[^\n]+?= \[\s*\[\s*Affine::from_xy\('
-                       r'"([0-9a-f]{112})", "([0-9a-f]{112})"\)', table))
+generators = re.findall(r'\bstatic COMB:[^\n]+?= \[\s*\[\s*Affine::from_xy\('
+                        r'"([0-9a-f]{112})", "([0-9a-f]{112})"\)', table)
+require(len(generators) == 2 and generators[0] == generators[1], "shared table generator")
+x, y = map(le, generators[0])
 require(x < p and y < p and (x*x+y*y-1-d*x*x*y*y) % p == 0, "table generator")
 decaf_encode = runpy.run_path(str(root / "reference" / "decaf448_schnorr.py"))["encode"]
 require(decaf_encode((x, y)) == bytes.fromhex("66" * 28 + "33" * 28),

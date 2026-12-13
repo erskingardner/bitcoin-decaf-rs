@@ -48,6 +48,58 @@ The six direct library dependencies are `fiat-crypto` for the base field, `crypt
 
 The API takes inspiration from [libsecp256k1](https://github.com/bitcoin-core/secp256k1). There is no C ABI, ECDSA, recovery, ElligatorSwift, Bitcoin transaction logic or distributed key generation. Keys are Decaf448 group elements, with no x-only or parity convention. Ed448 and X448 have different encodings and protocols.
 
+## Embedded targets
+
+The crate is `no_std` and requires a 32-bit or 64-bit target. For heap-free Schnorr and batch verification, set `default-features = false` and leave `alloc` disabled. Enabling `alloc`, `musig2` or `frost` on bare metal requires the firmware to initialize a global allocator, such as [`esp-alloc`](https://docs.rs/esp-alloc/). Both `thumbv7em-none-eabihf` and `riscv32imc-unknown-none-elf` automatically select 32-bit scalar limbs through `crypto-bigint`'s `cpubits` backend selection.
+
+```toml
+[dependencies]
+bitcoin-decaf = { path = "../bitcoin-decaf-rs", default-features = false, features = ["compact-tables"] }
+```
+
+The optional `compact-tables` feature reduces the read-only fixed-base table from 28 KiB (14 rows of eight affine entries) to 8 KiB (four rows). The smaller table fits within the shared flash cache capacity of the ESP32-C3 (16 KiB) and ESP32-C6 (32 KiB). Secret fixed-base multiplication uses one point accumulator instead of eight, saving about 1.8 KiB of accumulator storage at the cost of 80 additional point doublings. Actual stack usage depends on the target and compiler. [ESP32-C3 technical reference manual](https://documentation.espressif.com/esp32-c3_technical_reference_manual_en.pdf), [ESP32-C6 datasheet](https://documentation.espressif.com/esp32-C6_datasheet_en.pdf)
+
+The example adapts an `esp-hal` 1.1.1 TRNG to the crate's re-exported `rand_core` 0.10 traits. Enable the HAL's `unstable` feature and the feature for your chip. Keep the ADC-backed entropy source alive while generating random bytes. [`esp-hal` TRNG documentation](https://docs.espressif.com/projects/rust/esp-hal/1.1.1/esp32c3/esp_hal/rng/struct.Trng.html)
+
+```rust
+use bitcoin_decaf::{
+    Error, SigningKey,
+    rand_core::{TryCryptoRng, TryRng, utils},
+};
+use core::convert::Infallible;
+use esp_hal::{
+    peripherals::{ADC1, RNG},
+    rng::{Trng, TrngSource},
+};
+
+struct HardwareRng(Trng);
+
+impl TryRng for HardwareRng {
+    type Error = Infallible;
+
+    fn try_next_u32(&mut self) -> Result<u32, Self::Error> {
+        Ok(self.0.random())
+    }
+
+    fn try_next_u64(&mut self) -> Result<u64, Self::Error> {
+        utils::next_u64_via_u32(self)
+    }
+
+    fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), Self::Error> {
+        self.0.read(dest);
+        Ok(())
+    }
+}
+
+impl TryCryptoRng for HardwareRng {}
+
+fn generate_key<'d>(rng: RNG<'d>, adc: ADC1<'d>) -> Result<SigningKey, Error> {
+    let _source = TrngSource::new(rng, adc);
+    let mut rng = HardwareRng(Trng::try_new().map_err(|_| Error::Randomness)?);
+    SigningKey::generate(&mut rng)
+}
+```
+
 ## Review and testing
 
 - [Protocol definitions and wire formats](docs/PROTOCOLS.md) describe all hashes, scalar encodings, round inputs and deviations from related standards.

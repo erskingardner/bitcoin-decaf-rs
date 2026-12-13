@@ -27,14 +27,16 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends gcc-multilib
-      - name: Test every feature combination
+      - name: Test protocol and table configurations
         env:
           RUSTUP_TOOLCHAIN: ${{ matrix.toolchain }}
           CARGO_BUILD_TARGET: ${{ matrix.target }}
         run: |
           cargo test --locked --no-default-features
+          cargo test --locked --no-default-features --features compact-tables
           cargo test --locked --no-default-features --features musig2
           cargo test --locked --no-default-features --features frost
+          cargo test --locked --release
           cargo test --locked --release --all-features
           cargo run --locked --release --example cooperative
 
@@ -67,6 +69,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends valgrind
           RUSTUP_TOOLCHAIN=stable scripts/ctgrind.sh
+          RUSTUP_TOOLCHAIN=stable scripts/ctgrind.sh --features compact-tables
 
   portable:
     runs-on: ubuntu-latest
@@ -80,10 +83,12 @@ jobs:
         run: |
           rustup toolchain install stable --profile minimal --target aarch64-unknown-none,thumbv7em-none-eabihf,riscv32imc-unknown-none-elf,wasm32-unknown-unknown,wasm32-wasip1
           cargo +stable check --locked --no-default-features --target aarch64-unknown-none --target thumbv7em-none-eabihf --target riscv32imc-unknown-none-elf --target wasm32-unknown-unknown
+          cargo +stable check --locked --no-default-features --features compact-tables --target aarch64-unknown-none --target thumbv7em-none-eabihf --target riscv32imc-unknown-none-elf --target wasm32-unknown-unknown
           for features in alloc musig2 frost; do
             cargo +stable check --locked --no-default-features --features "$features" --target thumbv7em-none-eabihf --target riscv32imc-unknown-none-elf
           done
           cargo +stable test --locked --target wasm32-wasip1 --release --lib --tests -- --test-threads=1
+          cargo +stable test --locked --target wasm32-wasip1 --release --features compact-tables --lib --tests -- --test-threads=1
 
   fuzz:
     runs-on: ubuntu-latest
