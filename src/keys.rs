@@ -163,7 +163,11 @@ impl VerifyingKey {
     pub fn add_tweak(&self, tweak: &[u8]) -> Result<Self, Error> {
         let mut k = Zeroizing::new(Scalar::ZERO);
         scalar::parse(tweak, &mut k)?;
-        let mut sum = self.point.add(&group::mul_base(&k));
+        self.add_tweak_scalar(&k)
+    }
+
+    pub(crate) fn add_tweak_scalar(&self, k: &Scalar) -> Result<Self, Error> {
+        let mut sum = self.point.add(&group::mul_base(k));
         let public = Self::new(&sum);
         sum.zeroize();
         public

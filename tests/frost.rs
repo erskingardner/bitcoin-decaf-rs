@@ -87,7 +87,8 @@ fn python_transcript_with_two_byte_count_and_identifiers() {
     // f(x) = 29 + 31x for 65535 participants, signed by three. The count and
     // two of the signers' identifiers need a second byte.
     let commitments = [29, 31].map(|k| key(k).verifying_key());
-    let public = PublicKeyPackage::from_commitments(65535, &commitments).unwrap();
+    let public = PublicKeyPackage::from_commitments(u16::MAX, &commitments).unwrap();
+    assert_eq!(public.participants(), u16::MAX);
     assert_eq!(
         public.fingerprint().as_slice(),
         vector("FROST.wide.package")
@@ -96,7 +97,7 @@ fn python_transcript_with_two_byte_count_and_identifiers() {
         public.verifying_key().to_bytes().as_slice(),
         vector("FROST.wide.key")
     );
-    let subset = [1, 256, 65535].map(|id| {
+    let subset = [1, 256, u16::MAX].map(|id| {
         SecretShare::from_bytes(&public, id, &vector(&format!("FROST.wide.share.{id}"))).unwrap()
     });
     let secrets = subset.each_ref().map(|s| {
@@ -123,6 +124,7 @@ fn python_transcript_with_two_byte_count_and_identifiers() {
         .map(|(s, nonce)| {
             let id = s.identifier();
             let p = session.sign(s, nonce).unwrap();
+            session.verify_partial(id, &p).unwrap();
             assert_eq!(
                 p.to_bytes().as_slice(),
                 vector(&format!("FROST.wide.partial.{id}"))
@@ -132,6 +134,38 @@ fn python_transcript_with_two_byte_count_and_identifiers() {
         .collect();
     let sig = session.aggregate(&partials).unwrap();
     assert_eq!(sig.to_bytes().as_slice(), vector("FROST.wide.signature"));
+    public.verifying_key().verify(MSG, &sig).unwrap();
+}
+
+#[test]
+fn two_of_two_signing_and_share_bounds() {
+    let mut rng = Fixture(13);
+    let (package, shares) = deal(&key(7), 2, 2, &mut rng).unwrap();
+    assert_eq!(package.threshold(), 2);
+    assert_eq!(package.participants(), 2);
+    for id in [0, package.participants() + 1] {
+        assert_eq!(package.verifying_share(id), Err(Error::InvalidParticipant));
+    }
+
+    let nonces: Vec<_> = shares
+        .iter()
+        .map(|share| share.commit(MSG, &mut rng).unwrap())
+        .collect();
+    let list: Vec<_> = shares
+        .iter()
+        .zip(&nonces)
+        .map(|(share, nonce)| (share.identifier(), nonce.public_nonce()))
+        .collect();
+    let session = Session::new(&package, &list, MSG).unwrap();
+    let partials: Vec<_> = shares
+        .iter()
+        .zip(nonces)
+        .map(|(share, nonce)| (share.identifier(), session.sign(share, nonce).unwrap()))
+        .collect();
+    package
+        .verifying_key()
+        .verify(MSG, &session.aggregate(&partials).unwrap())
+        .unwrap();
 }
 
 #[test]
@@ -215,7 +249,7 @@ fn rejects_bad_dealer_inputs_and_unverified_shares() {
         Error::InvalidScalar
     );
     // Package import checks the counts and nothing else: a threshold in 2..=n.
-    for (n, threshold) in [(1, 2), (3, 1)] {
+    for (n, threshold) in [(1, 2), (3, 0), (3, 1)] {
         assert_eq!(
             PublicKeyPackage::from_commitments(n, &pkg.commitments()[..threshold]).unwrap_err(),
             Error::InvalidCount

@@ -319,6 +319,15 @@ impl ConditionallySelectable for Affine {
     }
 }
 
+impl zeroize::Zeroize for Affine {
+    fn zeroize(&mut self) {
+        self.x.zeroize();
+        self.y.zeroize();
+        self.xpy.zeroize();
+        self.dt.zeroize();
+    }
+}
+
 impl zeroize::Zeroize for Point {
     fn zeroize(&mut self) {
         self.x.zeroize();
@@ -420,6 +429,57 @@ mod tests {
     }
 
     #[test]
+    fn two_torsion_does_not_change_the_decaf_element() {
+        let torsion = Point {
+            y: Fe::ONE.neg(),
+            ..Point::IDENTITY
+        };
+        assert!(bool::from(torsion.is_identity()));
+        assert!(bool::from(torsion.ct_eq(&Point::IDENTITY)));
+        assert_eq!(torsion.encode(), [0; 56]);
+
+        let g = Point::decode(&GENERATOR_BYTES).unwrap();
+        let representative = Point {
+            x: g.x.neg(),
+            y: g.y.neg(),
+            ..g
+        };
+        assert!(!bool::from(representative.is_identity()));
+        assert!(bool::from(representative.ct_eq(&g)));
+        assert_eq!(representative.encode(), GENERATOR_BYTES);
+    }
+
+    #[test]
+    fn projective_scaling_preserves_the_group_element() {
+        let g = Point::decode(&GENERATOR_BYTES).unwrap();
+        let lambda = Fe::from_u64(7);
+        let scaled = Point {
+            x: g.x.mul(&lambda),
+            y: g.y.mul(&lambda),
+            z: g.z.mul(&lambda),
+            t: g.t.mul(&lambda),
+        };
+        assert!(bool::from(scaled.ct_eq(&g)));
+        assert_eq!(scaled.encode(), GENERATOR_BYTES);
+        assert_eq!(scaled.double().encode(), hex56(MULTIPLES[2]));
+
+        let twice = g.double();
+        let expected = hex56(MULTIPLES[3]);
+        assert_eq!(scaled.add(&twice).encode(), expected);
+        assert_eq!(twice.add(&scaled).encode(), expected);
+    }
+
+    #[test]
+    fn double_n_matches_repeated_doubling() {
+        let g = Point::decode(&GENERATOR_BYTES).unwrap();
+        let mut repeated = g;
+        for n in 0..=5 {
+            assert_eq!(g.double_n(n).encode(), repeated.encode(), "n = {n}");
+            repeated = repeated.double();
+        }
+    }
+
+    #[test]
     fn rfc9496_invalid_encodings() {
         for (i, bad) in INVALID.iter().enumerate() {
             assert!(Point::decode(&hex56(bad)).is_none(), "invalid encoding {i}");
@@ -434,5 +494,14 @@ mod tests {
         assert_eq!(zeros(&p), [false; 4]);
         zeroize::Zeroize::zeroize(&mut p);
         assert_eq!(zeros(&p), [true; 4]);
+    }
+
+    #[test]
+    fn zeroize_clears_affine() {
+        let mut affine = Point::decode(&GENERATOR_BYTES).unwrap().normalized();
+        let zeros = |p: &Affine| [p.x, p.y, p.xpy, p.dt].map(|c| bool::from(c.is_zero()));
+        assert_eq!(zeros(&affine), [false; 4]);
+        zeroize::Zeroize::zeroize(&mut affine);
+        assert_eq!(zeros(&affine), [true; 4]);
     }
 }

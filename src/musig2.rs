@@ -71,7 +71,7 @@ impl KeyAggContext {
     pub fn add_tweak(&mut self, input: &[u8]) -> Result<(), Error> {
         let mut tweak = Scalar::ZERO;
         scalar::parse(input, &mut tweak)?;
-        self.public = self.public.add_tweak(input)?;
+        self.public = self.public.add_tweak_scalar(&tweak)?;
         self.tweak += tweak;
         Ok(())
     }

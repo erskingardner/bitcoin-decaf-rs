@@ -7,6 +7,9 @@
 //! The core is allocation-free. The optional multiparty modules use `alloc`.
 #![no_std]
 
+#[cfg(not(any(target_pointer_width = "32", target_pointer_width = "64")))]
+compile_error!("bitcoin-decaf supports 32-bit and 64-bit targets only");
+
 #[cfg(any(feature = "musig2", feature = "frost"))]
 extern crate alloc;
 
@@ -86,3 +89,35 @@ pub use multiparty::{PartialSignature, PublicNonce, SecretNonce};
 pub mod frost;
 #[cfg(feature = "musig2")]
 pub mod musig2;
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+
+    use super::Error;
+
+    #[test]
+    fn error_display() {
+        for (error, expected) in [
+            (Error::InvalidScalar, "invalid scalar encoding"),
+            (Error::ZeroScalar, "unexpected zero scalar"),
+            (Error::InvalidPoint, "invalid or identity group element"),
+            (Error::InvalidSignature, "invalid signature"),
+            (Error::Randomness, "random number generator failed"),
+            (Error::InvalidCount, "invalid number of inputs"),
+            (
+                Error::InvalidParticipant,
+                "invalid participant or participant order",
+            ),
+            (Error::InvalidNonce, "invalid nonce or session mismatch"),
+            (Error::KeyMismatch, "key does not match signing context"),
+            (
+                Error::InvalidPartial(17),
+                "invalid partial signature from signer 17",
+            ),
+        ] {
+            let error: &dyn core::error::Error = &error;
+            assert_eq!(std::format!("{error}"), expected);
+        }
+    }
+}

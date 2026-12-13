@@ -70,7 +70,10 @@ fn verify_batches_across_strauss_boundaries() {
     for n in 1..=items.len() {
         verify_batch(&items[..n], &mut rng).unwrap();
         items[n - 1].message = b"wrong";
-        assert_eq!(verify_batch(&items, &mut rng), Err(Error::InvalidSignature));
+        assert_eq!(
+            verify_batch(&items[..n], &mut rng),
+            Err(Error::InvalidSignature)
+        );
         items[n - 1].message = &messages[n - 1];
     }
 }
@@ -128,6 +131,42 @@ fn keys_tweaks_and_agreement() {
 }
 
 #[test]
+fn negation_and_multiplicative_tweak_boundaries() {
+    let a = key(3);
+    let public = a.verifying_key();
+    let negated = a.negate();
+    let negated_public = public.negate();
+    let signature = negated.sign_with_aux(MSG, &[0; 32]).unwrap();
+    negated_public.verify(MSG, &signature).unwrap();
+    assert_eq!(public.verify(MSG, &signature), Err(Error::InvalidSignature));
+    assert_eq!(*negated.negate().to_bytes(), *a.to_bytes());
+    assert_eq!(negated_public.negate(), public);
+
+    let mut minus_one = order();
+    minus_one[0] -= 1;
+    for (tweak, expected) in [(scalar(1), &a), (minus_one, &negated)] {
+        let tweaked = a.mul_tweak(&tweak).unwrap();
+        assert_eq!(*tweaked.to_bytes(), *expected.to_bytes());
+        assert_eq!(tweaked.verifying_key(), expected.verifying_key());
+        assert_eq!(public.mul_tweak(&tweak), Ok(expected.verifying_key()));
+    }
+}
+
+#[test]
+fn combine_single_three_and_repeated_keys() {
+    let [a, b, c] = [3, 5, 7].map(|i| key(i).verifying_key());
+    assert_eq!(VerifyingKey::combine(&[a]), Ok(a));
+    assert_eq!(
+        VerifyingKey::combine(&[a, b, c]),
+        Ok(key(15).verifying_key())
+    );
+    assert_eq!(
+        VerifyingKey::combine(&[a, b, a]),
+        Ok(key(11).verifying_key())
+    );
+}
+
+#[test]
 fn python_arithmetic() {
     for i in 0..6 {
         let v = vector(&format!("key.{i}"));
@@ -145,6 +184,10 @@ fn python_arithmetic() {
     assert_eq!(
         a.ecdh(&b.verifying_key()).unwrap().as_slice(),
         vector("ecdh")
+    );
+    assert_eq!(
+        a.ecdh(&a.verifying_key()).unwrap().as_slice(),
+        vector("ecdh.self")
     );
 }
 
