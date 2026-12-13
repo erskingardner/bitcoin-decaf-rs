@@ -333,6 +333,7 @@ impl Affine {
         }
     }
 
+    #[cfg(any(not(feature = "compact-tables"), feature = "musig2", test))]
     pub fn as_point(&self) -> Point {
         Point {
             x: self.x,

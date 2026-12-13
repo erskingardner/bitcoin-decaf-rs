@@ -41,15 +41,16 @@ cases = [
     ("scalar", "if zero { Err(Error::ZeroScalar) } else { Ok(()) }", "Ok(())", "schnorr", "strict_wire_boundaries_and_signature_mutations"),
     ("group", "verify_nonzero_challenge(s, e, p, r)", "verify_nonzero_challenge(s, &-*e, p, r)", "lib", "group::tests::half_size_verification_matches_full_strauss_on_edges_and_random_cases"),
     ("group", "for r in (0..7).rev()", "for r in (1..7).rev()", "lib", "group::tests::three_multiplication_paths_agree"),
+    ("group", "for col in (0..COMB_COLUMNS).rev() {\n        if col !=", "for col in (1..COMB_COLUMNS).rev() {\n        if col !=", "lib", "group::tests::three_multiplication_paths_agree", ("--all-features",)),
     ("hash", "0x87, 0x41, 0x69", "0x86, 0x41, 0x69", "lib", "hash::precomputed_tag_prefixes_match_shake256"),
     ("field", "bool::from(fe.encode().ct_eq(b)).then_some(fe)", "Some(fe)", "schnorr", "strict_wire_boundaries_and_signature_mutations"),
     ("point", "self.x.mul(&other.y).ct_eq(&self.y.mul(&other.x))", "self.x.mul(&other.y).square().ct_eq(&self.y.mul(&other.x).square())", "lib", "point::tests::equality_tells_a_point_from_its_negation"),
 ]
 
 
-def run(directory, binary, name, broken):
+def run(directory, binary, name, features=("--no-default-features", "--features", "musig2,frost"), *, broken):
     target = ["--lib"] if binary == "lib" else ["--test", binary]
-    command = ["cargo", "test", "--locked", "--release", "--all-features", *target, name, "--", "--exact"]
+    command = ["cargo", "test", "--locked", "--release", *features, *target, name, "--", "--exact"]
     run = subprocess.run(command, cwd=directory, text=True, timeout=300,
                          env={**os.environ, "CARGO_TARGET_DIR": str(directory / "target")},
                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
@@ -66,14 +67,14 @@ with tempfile.TemporaryDirectory() as tmp:
         shutil.copy2(root / filename, directory)
     for folder in ["src", "tests", "vectors", "examples"]:
         shutil.copytree(root / folder, directory / folder)
-    for binary, name in dict.fromkeys(case[-2:] for case in cases):
-        run(directory, binary, name, False)
-    for module, pattern, replacement, binary, name in cases:
+    for selection in dict.fromkeys(case[3:] for case in cases):
+        run(directory, *selection, broken=False)
+    for module, pattern, replacement, binary, name, *features in cases:
         path = directory / "src" / f"{module}.rs"
         code = path.read_text()
         if code.count(pattern) != 1:
             raise SystemExit(f"Expected exactly one occurrence of {pattern} in {module}")
         path.write_text(code.replace(pattern, replacement))
-        run(directory, binary, name, True)
+        run(directory, binary, name, *features, broken=True)
         path.write_text(code)
         print(f"Detected {module} mutation with {name}", flush=True)
