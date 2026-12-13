@@ -181,7 +181,7 @@ impl<'a> Session<'a> {
         let &(key, a) = self.keys.keys.get(index).ok_or(Error::InvalidParticipant)?;
         Ok(Terms {
             signer: index,
-            key,
+            key: key.point,
             nonce: self.nonces[index],
             binding: self.binding,
             weight: self.challenge * a,
