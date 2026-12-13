@@ -9,6 +9,8 @@ use keys::{SigningKey, VerifyingKey};
 use multiparty::{PartialSignature, PublicNonce, SecretNonce};
 use schnorr::Signature;
 mod declassify;
+#[path = "../../src/ecdh.rs"]
+mod ecdh;
 #[path = "../../src/field.rs"]
 mod field;
 #[path = "../../src/frost.rs"]
@@ -135,18 +137,24 @@ fn signing(mark: Mark) -> Vec<u8> {
     let mut rng = Entropy(0, mark);
     let key = SigningKey::generate(&mut rng).unwrap();
     let signature = key.sign(MESSAGE, &mut rng).unwrap();
-    let peer = SigningKey::from_bytes(&[2; 56]).unwrap().verifying_key();
-    let shared = key.ecdh(&peer).unwrap();
+    let dh_key = ecdh::SecretKey::generate(&mut rng).unwrap();
+    let peer = ecdh::SecretKey::from_bytes(&[2; 56]).unwrap().public_key();
+    let shared = dh_key.diffie_hellman(&peer).unwrap();
     [signature.to_bytes().as_slice(), &public(*shared)].concat()
 }
 
 fn two_of_two(mark: Mark) -> Vec<u8> {
     let mut rng = Entropy(0, mark);
     let keys = [(); 2].map(|()| SigningKey::generate(&mut rng).unwrap());
-    let context =
+    let mut context =
         musig2::KeyAggContext::new(&keys.each_ref().map(SigningKey::verifying_key)).unwrap();
-    let first = context.commit(0, &keys[0], MESSAGE, &mut rng).unwrap();
-    let second = context.commit(1, &keys[1], MESSAGE, &mut rng).unwrap();
+    context.add_hashed_tweak(b"ctgrind-tweak").unwrap();
+    let first = context
+        .commit_with_extra(0, &keys[0], MESSAGE, b"attempt-1", &mut rng)
+        .unwrap();
+    let second = context
+        .commit_with_extra(1, &keys[1], MESSAGE, b"attempt-1", &mut rng)
+        .unwrap();
     let nonces = [first.public_nonce(), second.public_nonce()];
     let session = musig2::Session::new(&context, &nonces, MESSAGE).unwrap();
     let partials = [
@@ -176,8 +184,12 @@ fn two_of_three(mark: Mark) -> Vec<u8> {
         })
         .collect();
     let (one, three) = (&shares[0], &shares[2]);
-    let first = one.commit(MESSAGE, &mut rng).unwrap();
-    let second = three.commit(MESSAGE, &mut rng).unwrap();
+    let first = one
+        .commit_with_extra(MESSAGE, b"attempt-1", &mut rng)
+        .unwrap();
+    let second = three
+        .commit_with_extra(MESSAGE, b"attempt-1", &mut rng)
+        .unwrap();
     let list = [(1, first.public_nonce()), (3, second.public_nonce())];
     let session = frost::Session::new(&package, &list, MESSAGE).unwrap();
     let partials = [

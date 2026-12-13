@@ -16,11 +16,14 @@ fn python_transcript_with_duplicates_and_tweaks() {
         ctx.verifying_key().to_bytes().as_slice(),
         vector("MuSig2.untweaked")
     );
-    ctx.add_tweak(&scalar(11)).unwrap();
-    ctx.add_tweak(&scalar(29)).unwrap();
+    ctx.add_unvalidated_tweak(&scalar(11)).unwrap();
+    ctx.add_unvalidated_tweak(&scalar(29)).unwrap();
     let pk = ctx.verifying_key();
     assert_eq!(pk.to_bytes().as_slice(), vector("MuSig2.key"));
-    assert_eq!(ctx.add_tweak(&order()), Err(Error::InvalidScalar));
+    assert_eq!(
+        ctx.add_unvalidated_tweak(&order()),
+        Err(Error::InvalidScalar)
+    );
     assert_eq!(ctx.verifying_key(), pk);
     let secret: Vec<_> = keys
         .iter()
@@ -149,7 +152,7 @@ fn rejects_wrong_key_nonce_message_slot_and_tweak() {
         let b = ctx.commit(1, &keys[1], MSG, &mut rng).unwrap();
         let public = [a.public_nonce(), b.public_nonce()];
         if mode == 1 {
-            changed.add_tweak(&scalar(3)).unwrap();
+            changed.add_unvalidated_tweak(&scalar(3)).unwrap();
         }
         let msg = if mode == 2 { b"altered" } else { MSG };
         let session = Session::new(&changed, &public, msg).unwrap();
@@ -187,8 +190,8 @@ fn session_takes_exactly_one_nonce_pair_per_key() {
 fn cancelled_nonces_continue_with_the_generator_and_name_their_sender() {
     let keys = [3, 3, 9, 17].map(key);
     let mut ctx = KeyAggContext::new(&keys.each_ref().map(SigningKey::verifying_key)).unwrap();
-    ctx.add_tweak(&scalar(11)).unwrap();
-    ctx.add_tweak(&scalar(29)).unwrap();
+    ctx.add_unvalidated_tweak(&scalar(11)).unwrap();
+    ctx.add_unvalidated_tweak(&scalar(29)).unwrap();
     let secret: Vec<_> = (0..3)
         .map(|i| {
             ctx.commit(i, &keys[i], MSG, &mut Fixture(10 + i as u8))
@@ -221,7 +224,7 @@ fn cancelled_nonces_continue_with_the_generator_and_name_their_sender() {
 fn cancelling_either_nonce_component_preserves_a_valid_session() {
     let keys = [3, 3, 9, 17].map(key);
     let mut ctx = KeyAggContext::new(&keys.each_ref().map(SigningKey::verifying_key)).unwrap();
-    ctx.add_tweak(&scalar(40)).unwrap();
+    ctx.add_unvalidated_tweak(&scalar(40)).unwrap();
     for component in 0..2 {
         let fixture = format!("MuSig2.cancelled_component.{component}");
         let secret: Vec<_> = (0..3)
@@ -340,4 +343,66 @@ fn copied_nonce_pair_fails_at_the_copiers_slot() {
     let session = Session::new(&ctx, &copied, MSG).unwrap();
     let z = session.sign(0, &keys[0], secret).unwrap();
     assert_eq!(session.aggregate(&[z, z]), Err(Error::InvalidPartial(1)));
+}
+
+#[test]
+fn python_transcript_with_hashed_tweaks_and_extra_nonce_salt() {
+    let keys = [3, 9].map(key);
+    let public = keys.each_ref().map(SigningKey::verifying_key);
+    let mut ctx = KeyAggContext::new(&public).unwrap();
+    assert_eq!(
+        ctx.verifying_key().to_bytes().as_slice(),
+        vector("MuSig2.hashed.untweaked")
+    );
+    let mut swapped_order = ctx.clone();
+    ctx.add_hashed_tweak(b"tapscript").unwrap();
+    let after_first = ctx.verifying_key();
+    ctx.add_hashed_tweak(b"epoch-1").unwrap();
+    let pk = ctx.verifying_key();
+    assert_eq!(pk.to_bytes().as_slice(), vector("MuSig2.hashed.key"));
+    // Chained hashed tweaks bind the intermediate aggregate key, so order matters.
+    swapped_order.add_hashed_tweak(b"epoch-1").unwrap();
+    assert_ne!(swapped_order.verifying_key(), after_first);
+    swapped_order.add_hashed_tweak(b"tapscript").unwrap();
+    assert_ne!(swapped_order.verifying_key(), pk);
+
+    let extra = b"session-42";
+    let secret: Vec<_> = keys
+        .iter()
+        .enumerate()
+        .map(|(i, k)| {
+            ctx.commit_with_extra(i, k, MSG, extra, &mut Fixture(10 + i as u8))
+                .unwrap()
+        })
+        .collect();
+    // Distinct extra salt produces a distinct nonce even if the RNG stream repeats.
+    let without_extra = ctx.commit(0, &keys[0], MSG, &mut Fixture(10)).unwrap();
+    assert_ne!(secret[0].public_nonce(), without_extra.public_nonce());
+    let nonces: Vec<_> = secret
+        .iter()
+        .enumerate()
+        .map(|(i, n)| {
+            assert_eq!(
+                n.public_nonce().to_bytes().as_slice(),
+                vector(&format!("MuSig2.hashed.nonce.{i}"))
+            );
+            n.public_nonce()
+        })
+        .collect();
+    let session = Session::new(&ctx, &nonces, MSG).unwrap();
+    let partials: Vec<_> = secret
+        .into_iter()
+        .enumerate()
+        .map(|(i, n)| {
+            let p = session.sign(i, &keys[i], n).unwrap();
+            assert_eq!(
+                p.to_bytes().as_slice(),
+                vector(&format!("MuSig2.hashed.partial.{i}"))
+            );
+            p
+        })
+        .collect();
+    let sig = session.aggregate(&partials).unwrap();
+    assert_eq!(sig.to_bytes().as_slice(), vector("MuSig2.hashed.signature"));
+    pk.verify(MSG, &sig).unwrap();
 }

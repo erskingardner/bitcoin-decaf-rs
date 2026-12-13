@@ -1,6 +1,6 @@
 //! Wire compatibility, batch checks, key arithmetic and agreement.
 mod common;
-use bitcoin_decaf::{BatchItem, Error, Signature, SigningKey, VerifyingKey, verify_batch};
+use bitcoin_decaf::{BatchItem, Error, Signature, SigningKey, VerifyingKey, ecdh, verify_batch};
 use common::*;
 
 #[test]
@@ -155,8 +155,19 @@ fn keys_tweaks_and_agreement() {
         assert_eq!(x.add_tweak(&*minus_a), Err(Error::InvalidPoint));
         assert_eq!(a.mul_tweak(&scalar(0)).unwrap_err(), Error::ZeroScalar);
         assert_eq!(x.mul_tweak(&scalar(0)), Err(Error::ZeroScalar));
-        assert_eq!(*a.ecdh(&y).unwrap(), *b.ecdh(&x).unwrap());
-        assert_ne!(*a.ecdh(&y).unwrap(), *a.ecdh(&y.negate()).unwrap());
+        let ea = ecdh::SecretKey::from_bytes(&*a.to_bytes()).unwrap();
+        let eb = ecdh::SecretKey::from_bytes(&*b.to_bytes()).unwrap();
+        let ex = ea.public_key();
+        let ey = eb.public_key();
+        assert_eq!(
+            *ea.diffie_hellman(&ey).unwrap(),
+            *eb.diffie_hellman(&ex).unwrap()
+        );
+        let neg_ey = ecdh::PublicKey::from_bytes(&y.negate().to_bytes()).unwrap();
+        assert_ne!(
+            *ea.diffie_hellman(&ey).unwrap(),
+            *ea.diffie_hellman(&neg_ey).unwrap()
+        );
         assert_eq!(
             SigningKey::from_bytes(&*a.to_bytes())
                 .unwrap()
@@ -168,6 +179,18 @@ fn keys_tweaks_and_agreement() {
         SigningKey::generate(&mut Failed),
         Err(Error::Randomness)
     ));
+    assert!(matches!(
+        ecdh::SecretKey::generate(&mut Failed),
+        Err(Error::Randomness)
+    ));
+    let ecdh_gen = ecdh::SecretKey::generate(&mut rng).unwrap();
+    assert_eq!(
+        ecdh::SecretKey::from_bytes(&*ecdh_gen.to_bytes())
+            .unwrap()
+            .public_key(),
+        ecdh_gen.public_key()
+    );
+    assert_eq!(format!("{ecdh_gen:?}"), "ecdh::SecretKey([REDACTED])");
     assert_eq!(key(1).sign(b"test", &mut Failed), Err(Error::Randomness));
     assert_eq!(format!("{:?}", key(1)), "SigningKey([REDACTED])");
 }
@@ -221,14 +244,14 @@ fn python_arithmetic() {
         assert_eq!(sk.to_bytes().as_slice(), &expected[..56]);
         assert_eq!(sk.verifying_key().to_bytes().as_slice(), &expected[56..]);
     }
-    let a = SigningKey::from_bytes(&vector("ecdh.a")).unwrap();
-    let b = SigningKey::from_bytes(&vector("ecdh.b")).unwrap();
+    let a = ecdh::SecretKey::from_bytes(&vector("ecdh.a")).unwrap();
+    let b = ecdh::SecretKey::from_bytes(&vector("ecdh.b")).unwrap();
     assert_eq!(
-        a.ecdh(&b.verifying_key()).unwrap().as_slice(),
+        a.diffie_hellman(&b.public_key()).unwrap().as_slice(),
         vector("ecdh")
     );
     assert_eq!(
-        a.ecdh(&a.verifying_key()).unwrap().as_slice(),
+        a.diffie_hellman(&a.public_key()).unwrap().as_slice(),
         vector("ecdh.self")
     );
 }
@@ -261,11 +284,23 @@ fn strict_wire_boundaries_and_signature_mutations() {
                 VerifyingKey::from_bytes(&resized(&pk.to_bytes(), n)),
                 Err(Error::InvalidPoint)
             );
+            assert_eq!(
+                ecdh::SecretKey::from_bytes(&k).unwrap_err(),
+                Error::InvalidScalar
+            );
+            assert_eq!(
+                ecdh::PublicKey::from_bytes(&resized(&pk.to_bytes(), n)),
+                Err(Error::InvalidPoint)
+            );
         }
     }
     for invalid in [order(), [0xff; 56]] {
         assert_eq!(
             SigningKey::from_bytes(&invalid).unwrap_err(),
+            Error::InvalidScalar
+        );
+        assert_eq!(
+            ecdh::SecretKey::from_bytes(&invalid).unwrap_err(),
             Error::InvalidScalar
         );
         assert_eq!(pk.add_tweak(&invalid), Err(Error::InvalidScalar));
@@ -277,7 +312,15 @@ fn strict_wire_boundaries_and_signature_mutations() {
         SigningKey::from_bytes(&[0; 56]).unwrap_err(),
         Error::ZeroScalar
     );
+    assert_eq!(
+        ecdh::SecretKey::from_bytes(&[0; 56]).unwrap_err(),
+        Error::ZeroScalar
+    );
     assert_eq!(VerifyingKey::from_bytes(&[0; 56]), Err(Error::InvalidPoint));
+    assert_eq!(
+        ecdh::PublicKey::from_bytes(&[0; 56]),
+        Err(Error::InvalidPoint)
+    );
     bytes[56..].fill(0);
     let zero_s = Signature::from_bytes(&bytes).unwrap();
     assert_eq!(pk.verify(MSG, &zero_s), Err(Error::InvalidSignature));

@@ -74,15 +74,17 @@ impl SecretNonce {
         tag: &[u8],
         context: [u8; 64],
         secret: &Scalar,
+        extra: &[u8],
         rng: &mut impl TryCryptoRng,
     ) -> Result<Self, Error> {
         let mut random = Zeroizing::new([0; 64]);
         rng.try_fill_bytes(&mut *random)
             .map_err(|_| Error::Randomness)?;
         let key = scalar::secret_bytes(secret);
+        let extra_len = (extra.len() as u64).to_le_bytes();
         let mut pair = Box::new(Zeroizing::new([Scalar::ZERO; 2]));
         for (i, k) in (0..).zip(pair.iter_mut()) {
-            *k = *hash::scalar(tag, &[&*random, &*key, &context, &[i]]);
+            *k = *hash::scalar(tag, &[&*random, &*key, &context, &extra_len, extra, &[i]]);
             scalar::nonzero(k)?;
         }
         let public = PublicNonce {

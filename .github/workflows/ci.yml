@@ -81,9 +81,10 @@ jobs:
         env:
           CARGO_TARGET_WASM32_WASIP1_RUNNER: node scripts/wasi.mjs
         run: |
-          rustup toolchain install stable --profile minimal --target aarch64-unknown-none,thumbv7em-none-eabihf,riscv32imc-unknown-none-elf,wasm32-unknown-unknown,wasm32-wasip1
+          rustup toolchain install stable --profile minimal --component llvm-tools --target aarch64-unknown-none,thumbv7em-none-eabihf,riscv32imc-unknown-none-elf,wasm32-unknown-unknown,wasm32-wasip1
           cargo +stable check --locked --no-default-features --target aarch64-unknown-none --target thumbv7em-none-eabihf --target riscv32imc-unknown-none-elf --target wasm32-unknown-unknown
           cargo +stable check --locked --no-default-features --features compact-tables --target aarch64-unknown-none --target thumbv7em-none-eabihf --target riscv32imc-unknown-none-elf --target wasm32-unknown-unknown
+          RUSTUP_TOOLCHAIN=stable python3 -I scripts/check-ct-asm.py aarch64-unknown-none thumbv7em-none-eabihf riscv32imc-unknown-none-elf
           for features in alloc musig2 frost; do
             cargo +stable check --locked --no-default-features --features "$features" --target thumbv7em-none-eabihf --target riscv32imc-unknown-none-elf
           done

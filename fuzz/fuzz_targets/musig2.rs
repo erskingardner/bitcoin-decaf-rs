@@ -29,15 +29,22 @@ fuzz_target!(|input: &[u8]| {
         .map(|_| *SigningKey::generate(&mut random).unwrap().to_bytes())
         .collect();
     for tweak in &tweaks {
-        ctx.add_tweak(tweak).unwrap();
+        ctx.add_unvalidated_tweak(tweak).unwrap();
     }
+    let hashed_tweaks: [&[u8]; 1] = [rest];
+    let use_hashed = flags & 32 != 0;
+    if use_hashed {
+        ctx.add_hashed_tweak(rest).unwrap();
+    }
+    let extra: &[u8] = if flags & 64 != 0 { rest } else { &[] };
     let mut drawn = Vec::new();
     let secret: Vec<_> = keys
         .iter()
         .enumerate()
         .map(|(i, k)| {
             drawn.push(random.peek());
-            ctx.commit(i, k, rest, &mut random).unwrap()
+            ctx.commit_with_extra(i, k, rest, extra, &mut random)
+                .unwrap()
         })
         .collect();
     let public: Vec<_> = secret
@@ -55,7 +62,14 @@ fuzz_target!(|input: &[u8]| {
     let secrets: Vec<_> = keys.iter().map(|k| *k.to_bytes()).collect();
     assert_eq!(
         (ctx.verifying_key().to_bytes(), sig.to_bytes()),
-        bitcoin_decaf_fuzz::musig2(&secrets, &tweaks, &drawn, rest)
+        bitcoin_decaf_fuzz::musig2_full(
+            &secrets,
+            &tweaks,
+            if use_hashed { &hashed_tweaks } else { &[] },
+            &drawn,
+            extra,
+            rest
+        )
     );
     ctx.verifying_key().verify(rest, &sig).unwrap();
     let mut wire = partials[i].to_bytes();

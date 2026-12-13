@@ -17,7 +17,7 @@ const LIMBS: usize = if cfg!(target_pointer_width = "32") {
 use p448::{
     fiat_p448_add, fiat_p448_carry, fiat_p448_carry_mul, fiat_p448_carry_square,
     fiat_p448_from_bytes, fiat_p448_loose_field_element as Loose, fiat_p448_opp, fiat_p448_relax,
-    fiat_p448_selectznz, fiat_p448_sub, fiat_p448_tight_field_element as Tight, fiat_p448_to_bytes,
+    fiat_p448_sub, fiat_p448_tight_field_element as Tight, fiat_p448_to_bytes,
 };
 
 /// A field element.
@@ -220,8 +220,13 @@ impl ConstantTimeEq for Fe {
 
 impl ConditionallySelectable for Fe {
     fn conditional_select(a: &Self, b: &Self, choice: Choice) -> Self {
+        let choice = Choice::from(choice.unwrap_u8());
         let mut out = [0; LIMBS];
-        fiat_p448_selectznz(&mut out, choice.unwrap_u8(), &a.0.0, &b.0.0);
+        let mut i = 0;
+        while i < LIMBS {
+            out[i] = ConditionallySelectable::conditional_select(&a.0.0[i], &b.0.0[i], choice);
+            i += 1;
+        }
         Self(Tight(out))
     }
 }

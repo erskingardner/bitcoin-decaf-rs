@@ -4,7 +4,7 @@ This document defines the byte strings implemented here. The underlying group fo
 
 ## Encoding and hashes
 
-- `l = 2^446 - 13818066809895115352007386748515426880336692474882178609894547503885`. All scalar calculations are modulo `l`. A wire scalar is exactly 56 little-endian bytes with integer value below `l`. Secret keys and shares must be nonzero. Random keys and dealer coefficients use 112 random bytes reduced modulo `l`, failing on zero.
+- `l = 2^446 - 13818066809895115352007386748515426880336692474882178609894547503885`. All scalar calculations are modulo `l`. A wire scalar is exactly 56 little-endian bytes with integer value below `l`. Secret keys and shares must be nonzero. Random keys and dealer coefficients draw 112 random bytes `r` and compute `F("Decaf448-Scalar/v1/random", r)` (using that literal tag), failing on zero.
 - `G` is the canonical generator, encoded as 28 bytes of `66` followed by 28 bytes of `33` in hex. Each point in a transcript means its canonical 56-byte encoding. RFC decoding rejects noncanonical, negative and nonsquare encodings. Public keys, public polynomial coefficients, individual nonce points and signature points must also be non-identity.
 - `||` denotes concatenation. `LE2` and `LE8` denote unsigned little-endian integers of the specified byte length. `S(x)` encodes a scalar. Messages `m` are arbitrary byte strings, including empty. Tags are literal ASCII without terminators.
 - `T = SHAKE256(tag, 68)`. Define `H(tag, x, n) = SHAKE256(T || T || x, n)`, with lengths in bytes. `D(tag, x)` requests 64 bytes. `F(tag, x)` reads 112 bytes as a little-endian integer and reduces modulo `l`. Each section gives the prefix to prepend to its local tags.
@@ -31,29 +31,29 @@ For a nonempty ordered batch, draw a fresh 32-byte seed after the inputs are fix
 
 ## Common multiparty rules
 
-Each participant independently validates the parameters, key setup, message and signing group. Generate a fresh 64-byte random string `w` **for every attempt**. Each suite defines its own tag prefix and 64-byte context `C`. Given the local secret scalar `x`, derive
+Each participant independently validates the parameters, key setup, message and signing group. Generate a fresh 64-byte random string `w` **for every attempt**, and optionally supply caller-provided auxiliary session bytes `extra` (empty by default, e.g. a monotonic attempt counter or session identifier). Each suite defines its own tag prefix and 64-byte context `C`. Given the local secret scalar `x`, derive
 
 ```text
-d = F("nonce", w || S(x) || C || 00)
-e = F("nonce", w || S(x) || C || 01)
+d = F("nonce", w || S(x) || C || LE8(len(extra)) || extra || 00)
+e = F("nonce", w || S(x) || C || LE8(len(extra)) || extra || 01)
 D_i = dG
 E_i = eG
 ```
 
-The suffixes are single hex bytes. Reject zero nonces. Send `D_i || E_i` in round one, retaining `d,e,C` in one-use state. A signer must match its key, context and both commitments against its own slot before releasing a response. Round two consumes that state, including on error. Reusing the same random input in the same context repeats the nonce pair. The API cannot detect RNG rollback.
+The suffixes are single hex bytes. Reject zero nonces. Send `D_i || E_i` in round one, retaining `d,e,C` in one-use state. A signer must match its key, context and both commitments against its own slot before releasing a response. Round two consumes that state, including on error. Reusing the same random input and `extra` in the same context repeats the nonce pair. Mixing a distinct `extra` per attempt hedges against RNG repetition on retries of the same message, and protects against VM rollback only when `extra` comes from outside the rolled-back state; fresh randomness remains mandatory.
 
 A session may repeat a public nonce pair. A pair carries no proof that its sender knows the secret nonces, so comparing pairs cannot show that slots are independent. A participant that copies another's pair still needs a response that verifies in its own slot. Under a different MuSig2 key or FROST identifier, producing one takes secrets the copier does not hold, so its response fails verification at its own position. MuSig2 slots with the same key accept the same pair and the same response: repeated slots are not independent approvals, and a verified response does not prove that its slot's key holder took part.
 
 Each round-two message is a canonical 56-byte scalar `S(z_i)`. A signer checks its own response. The aggregator verifies every response against its expected slot and verifies the final signature. An identity aggregate `R` aborts FROST, while MuSig2 continues with `R = G` as its section explains. Restart with fresh randomness if any step fails. Transport authenticates the protocol version, group, session, senders and message. Slot and participant identifiers travel outside the nonce and partial-signature encodings.
 
-The aggregator can batch-check the public response equations `z_i*G = D_i + b_i*E_i + w_i*P_i`. With the tag `Decaf448-Multiparty/v1/partialbatch`, hash `LE8(count)` followed by each ordered entry `LE8(signer_i) || S(z_i) || D_i || E_i || P_i || S(b_i) || S(w_i)` to a 64-byte digest. The batch weights are one for the first entry and `F("Decaf448-Multiparty/v1/partialbatchcoef", digest || LE8(i))` for later zero-based positions. A zero weight or failed batch equation triggers individual checks in the original order to name the first invalid response. Batches smaller than seven entries use individual checks.
+The aggregator can batch-check the public response equations `z_i*G = D_i + b_i*E_i + w_i*P_i`. With the tag `Decaf448-Multiparty/v1/partialbatch`, hash `LE8(count)` followed by each ordered entry `LE8(signer_i) || S(z_i) || D_i || E_i || P_i || S(b_i) || S(w_i)` to a 64-byte digest. The batch weights are one for the first entry and `F("Decaf448-Multiparty/v1/partialbatchcoef", digest || LE8(i))` for later zero-based positions. Because the weights are derived deterministically via Fiat-Shamir from the complete transcript (including all responses) rather than fresh verifier randomness, soundness of this optimization relies on the random oracle model; `aggregate` also checks the final Schnorr signature equation. A zero weight or failed batch equation triggers individual checks in the original order to name the first invalid response. Batches smaller than seven entries use individual checks.
 
 ## MuSig2
 
 Tag prefix `MuSig2-Decaf448/v1/`. The key weights and two-nonce equations follow [BIP 327](https://bips.dev/327/). This suite uses full points, SHAKE256, and a mandatory message and aggregate key at nonce generation. It has no nonce aggregator: in round two each signer forms the two component sums over the complete list of commitments itself. As in BIP 327, the round-two hashes take the list only through those sums and a signer checks only its own pair, so a response does not depend on how the other pairs are arranged. An identity effective aggregate nonce is replaced by `G`, also as in BIP 327. The suite omits parity logic and the optional deterministic last-signer procedure.
 
 1. For a nonempty ordered key list, set `L = D("list", P_0 || ... || P_(n-1))`. The first key distinct from `P_0`, if any, gets coefficient one wherever it occurs. Every other coefficient is `a_i = F("coefficient", L || P_i)`. Reject zero coefficients. Repeated keys retain separate zero-based slots.
-2. Set `Q_0 = sum a_i*P_i`. For the agreed tweaks `t_1, ..., t_k` in sequence, set `Q_j = Q_(j-1) + t_j*G`. Reject an identity `Q_0` or `Q_j`. Let `Q = Q_k` and `t = sum t_j`, so that `Q = Q_0` and `t = 0` without tweaks. Every later step takes this tweaked `Q`.
+2. Set `Q_0 = sum a_i*P_i`. For the agreed tweaks `t_1, ..., t_k` in sequence, set `Q_j = Q_(j-1) + t_j*G`. Hashed tweaks derive `t_j = F("tweak", Q_(j-1) || data_j)` from the pre-tweak aggregate key `Q_(j-1)` and caller data `data_j`. Reject an identity `Q_0` or `Q_j`. Let `Q = Q_k` and `t = sum t_j`, so that `Q = Q_0` and `t = 0` without tweaks. Every later step takes this tweaked `Q`.
 3. Slot `i` uses `x_i` with `P_i = x_i*G` and `C = D("context", L || Q || LE8(i) || m)`.
 4. Sum the first and second nonce components separately to form `U` and `V`. An intermediate identity is encoded as 56 zeros. Compute `b = F("noncecoef", U || V || Q || m)` and `R = U + bV`. If that is the identity, set `R = G`. Then `c = challenge(R, Q, m)`.
 5. Sign with `z_i = d_i + b*e_i + c*a_i*x_i`. Verify `z_i*G = D_i + b*E_i + c*a_i*P_i`.
@@ -61,7 +61,9 @@ Tag prefix `MuSig2-Decaf448/v1/`. The key weights and two-nonce equations follow
 
 A participant that has seen the other pairs can send their negated sums. `U`, `V` and `U + bV` are then the identity, and nothing in round one shows whose pair did it. Aborting at that point would let any one participant stop every attempt without being named, so step 4 continues with `R = G`, the choice BIP 327 makes for the same reason. Every honest response still verifies in step 5. Whoever cancelled the others cannot answer in every slot it holds. Its pairs sum to minus the other signers' pairs, so responses that verify in its slots add up to `sum c*a_j*x_j` over those slots minus `sum (d_i + b*e_i)` over the other signers' slots. It does not know the other signers' secret nonces `d_i` and `e_i`, and a response `z_i` reveals `d_i + b*e_i` only to someone who knows `x_i`. Response verification therefore names one of its slots, provided the verifier holds the round-one list the signers used. No signature comes out of such a session: with verified responses the scalar `s` of step 6 satisfies `sG = cQ`, and the final check needs `sG = G + cQ`. FROST keeps its abort: each binding factor there depends on the whole commitment list, so no participant can choose a pair that cancels the others.
 
-A tweak is any canonical scalar, and nothing shows where it came from. BIP 327 warns that accepting arbitrary tweaks may harm security, and the same holds here. With two distinct keys, the participant in slot 0 can propose `t = -a_0*x_0`. Then `Q = P_1`, the other signer's own key, and the session's signature verifies as an ordinary signature by that signer alone. Take no tweak as a bare scalar from another participant. Derive each one under a separate specification, typically as a hash of the key it is added to and other agreed data.
+A raw scalar tweak is any canonical scalar, and nothing shows where it came from. BIP 327 warns that accepting arbitrary tweaks breaks security, and the same holds here. With two distinct keys, the participant in slot 0 can propose `t = -a_0*x_0` (or `t = delta - a_0*x_0` for a known additive derivation tweak `delta`). Then `Q = P_1` (or `P_1 + delta*G`), and the session's signature verifies as an ordinary signature under that other key alone. Prefer hashed tweaks (`t_j = F("tweak", Q_(j-1) || data_j)`), and take no raw tweak as a bare scalar from another participant unless derived under a separate specification that hashes the pre-tweak key.
+
+As in BIP 327, this two-nonce (`v = 2`) MuSig2 construction relies on the algebraic group model plus random oracle model (under AOMDL), whereas four-nonce MuSig2 (`v = 4`) is proven in the plain random oracle model.
 
 ## FROST
 
@@ -76,4 +78,4 @@ Tag prefix `FROST-Decaf448/v1/`. The protocol follows [RFC 9591 §§4–5](https
 
 ## Key agreement
 
-Use a separate key pair per role. For local secret `x`, public key `P` and validated peer key `Q`, compute `Z = xQ` and reject identity. Output `D("ECDH-Decaf448/v1", Z || min(P,Q) || max(P,Q))` with lexicographic byte ordering and the entire literal tag shown. Authenticate peers and apply a protocol-specific KDF to bind roles, transcript and purpose.
+Key agreement uses dedicated types (`ecdh::SecretKey` and `ecdh::PublicKey`) separate from signing keys. For local secret `x`, public key `P` and validated peer key `Q`, compute `Z = xQ` and reject identity. Output `D("ECDH-Decaf448/v1", Z || min(P,Q) || max(P,Q))` with lexicographic byte ordering and the entire literal tag shown. Authenticate peers and apply a protocol-specific KDF to bind roles, transcript and purpose.

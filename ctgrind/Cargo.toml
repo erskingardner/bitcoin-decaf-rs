@@ -16,10 +16,10 @@ test = false
 # The library's source files test these features, and the harness compiles all of the files.
 [features]
 default = ["musig2", "frost"]
-alloc = []
-compact-tables = []
-musig2 = ["alloc"]
-frost = ["alloc"]
+alloc = ["bitcoin-decaf/alloc"]
+compact-tables = ["bitcoin-decaf/compact-tables"]
+musig2 = ["alloc", "bitcoin-decaf/musig2"]
+frost = ["alloc", "bitcoin-decaf/frost"]
 
 [profile.release]
 debug = "line-tables-only"
