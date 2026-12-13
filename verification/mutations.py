@@ -9,10 +9,10 @@ root = Path(__file__).resolve().parents[1]
 # Each entry changes precisely one site. A build failure or zero matching tests
 # is an error, and never counts as detecting a mutation.
 cases = [
-    ("schnorr", "(pass * BATCH_CHUNK + i) as u64", "i as u64", "schnorr", "batch_coefficients_prevent_cancelling_errors"),
-    ("schnorr", "(pass * BATCH_CHUNK + i) as u64", "(pass + BATCH_CHUNK + i) as u64", "schnorr", "batch_coefficients_prevent_cancelling_errors"),
-    ("schnorr", "(pass * BATCH_CHUNK + i) as u64", "(pass * BATCH_CHUNK + i) as u8 as u64", "schnorr", "batch_coefficients_prevent_cancelling_errors"),
-    ("schnorr", "&[&key, &index.to_le_bytes()]", "&[&index.to_le_bytes()]", "lib", "schnorr::tests::batch_equation_matches_python_reference"),
+    ("schnorr", "let index = i as u64;", "let index = (i % 16) as u64;", "schnorr", "batch_coefficients_prevent_cancelling_errors"),
+    ("schnorr", "let index = i as u64;", "let index = (i / 16 + 16 + i % 16) as u64;", "schnorr", "batch_coefficients_prevent_cancelling_errors"),
+    ("schnorr", "let index = i as u64;", "let index = i as u8 as u64;", "schnorr", "batch_coefficients_prevent_cancelling_errors"),
+    ("schnorr", "&[key, &index.to_le_bytes()]", "&[&index.to_le_bytes()]", "lib", "schnorr::tests::batch_equation_matches_python_reference"),
     # Keep the batch key's array type while truncating the hash to one byte.
     ("schnorr", "hash::finish::<64>(transcript)", "{ let mut key = [0; 64]; key[0] = hash::finish::<1>(transcript)[0]; key }", "lib", "schnorr::tests::batch_equation_matches_python_reference"),
     ("schnorr", "transcript.update(&seed);", "", "lib", "schnorr::tests::batch_equation_matches_python_reference"),

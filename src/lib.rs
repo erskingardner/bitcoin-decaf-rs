@@ -4,13 +4,14 @@
 //! unaudited. Do not use them to secure funds. See the protocol specification
 //! and security notes in the repository before integrating.
 //!
-//! The core is allocation-free. The optional multiparty modules use `alloc`.
+//! Disabling default features keeps Schnorr allocation-free. The `alloc` feature
+//! accelerates batch verification and is enabled by the multiparty modules.
 #![no_std]
 
 #[cfg(not(any(target_pointer_width = "32", target_pointer_width = "64")))]
 compile_error!("bitcoin-decaf supports 32-bit and 64-bit targets only");
 
-#[cfg(any(feature = "musig2", feature = "frost"))]
+#[cfg(feature = "alloc")]
 extern crate alloc;
 
 mod declassify;

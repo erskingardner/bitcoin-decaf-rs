@@ -5,6 +5,8 @@ use crate::{
     scalar::{HalfScalar, Scalar, bytes, secret_bytes, verification_scalars_vartime},
     table::COMB,
 };
+#[cfg(feature = "alloc")]
+use alloc::{vec, vec::Vec};
 use subtle::{Choice, ConditionallySelectable, ConstantTimeEq};
 use zeroize::{Zeroize, Zeroizing};
 
@@ -131,7 +133,6 @@ pub fn mul_secret(k: &Scalar, p: &Point) -> Zeroizing<Point> {
 // The release check runs them on a signature's response or a partial response before it is
 // released. A response that fails the check is withheld, so it was recoded here without
 // becoming public. `declassify::Public` lists both kinds of response.
-#[cfg(any(test, feature = "musig2", feature = "frost"))]
 const NAF_LEN: usize = 448;
 // A carry from bit 223 of a full 224-bit integer can become a digit at bit 224.
 const HALF_NAF_LEN: usize = 225;
@@ -140,11 +141,9 @@ type HalfWnaf = [u8; HALF_WNAF_BYTES];
 
 // Nonzero width-4 wNAF digits are at least four bits apart. Each byte holds
 // the signed digit in its low nibble and its offset within the block above it.
-#[cfg(any(test, feature = "musig2", feature = "frost"))]
 type Wnaf = [u8; NAF_LEN / 4];
 
 /// Write width-4 wNAF digits into a zero-filled buffer.
-#[cfg(any(test, feature = "musig2", feature = "frost"))]
 #[inline(never)]
 fn wnaf(k: &Scalar, out: &mut Wnaf) {
     for_each_wnaf_digit(&bytes(k), NAF_LEN, |i, low| {
@@ -202,7 +201,6 @@ fn for_each_wnaf_digit(encoding: &[u8; 56], len: usize, mut emit: impl FnMut(usi
     }
 }
 
-#[cfg(any(test, feature = "musig2", feature = "frost"))]
 fn wnaf_digit(digits: &Wnaf, bit: usize) -> i8 {
     let byte = digits[bit / 4];
     if usize::from(byte >> 4) == bit % 4 {
@@ -226,7 +224,6 @@ fn odd_multiples(p: &Point, out: &mut [Cached; 4]) {
 }
 
 /// Width-4 Strauss pass. The odd multiples of the generator live in the first comb row.
-#[cfg(any(test, feature = "musig2", feature = "frost"))]
 #[inline(never)]
 pub fn mul_base_plus_vartime<const N: usize>(
     g_scalar: &Scalar,
@@ -367,7 +364,6 @@ fn verify_nonzero_challenge(s: &Scalar, e: &Scalar, p: &Point, r: &Point) -> boo
     bool::from(sum.is_identity())
 }
 
-#[cfg(feature = "musig2")]
 pub fn mul_vartime(k: Scalar, p: Point) -> Point {
     mul_base_plus_vartime(&Scalar::ZERO, &[(k, p)])
 }
@@ -429,8 +425,10 @@ fn signed_nibble(byte: u8) -> i8 {
 }
 
 /// Two signed radix-16 digits per byte, low digit first.
+#[cfg(any(not(feature = "alloc"), test))]
 pub struct PackedRadix16([u8; 56]);
 
+#[cfg(any(not(feature = "alloc"), test))]
 impl PackedRadix16 {
     pub const ZERO: Self = Self([0; 56]);
 
@@ -449,7 +447,9 @@ impl PackedRadix16 {
 
 /// Signed Pippenger with eight reusable buckets. Borrow points by index so batch
 /// verification only needs scratch space for the packed digits and buckets.
-#[inline(never)]
+// Inlining lets the chunk caller reuse scratch space for point arithmetic.
+#[cfg(any(not(feature = "alloc"), test))]
+#[inline(always)]
 pub fn pippenger_vartime<'p>(
     digits: &[PackedRadix16],
     point: impl Fn(usize) -> &'p Point,
@@ -508,21 +508,131 @@ pub fn pippenger_vartime<'p>(
     sum
 }
 
-/// Sum public scalar-point products in chunks with bounded digit scratch space.
-#[cfg(feature = "frost")]
+/// Sum public scalar-point products with scratch space chosen by the allocator feature.
+#[inline]
+pub(crate) fn sum_products_vartime(terms: &[(Scalar, Point)]) -> Point {
+    #[cfg(feature = "alloc")]
+    {
+        pippenger_alloc_vartime(terms)
+    }
+    #[cfg(not(feature = "alloc"))]
+    match terms {
+        [] => Point::IDENTITY,
+        &[(k, p)] => mul_vartime(k, p),
+        _ => sum_products_chunked_vartime(terms),
+    }
+}
+
+#[cfg(not(feature = "alloc"))]
 #[inline(never)]
-pub(crate) fn sum_products_vartime<T>(
-    terms: &[T],
-    components: impl Fn(&T) -> (&Scalar, &Point),
-) -> Point {
+fn sum_products_chunked_vartime(terms: &[(Scalar, Point)]) -> Point {
     let mut digits = [PackedRadix16::ZERO; 16];
     let mut sum = Point::IDENTITY;
     for chunk in terms.chunks(digits.len()) {
         let digits = &mut digits[..chunk.len()];
-        for (digit, term) in digits.iter_mut().zip(chunk) {
-            digit.recode(components(term).0);
+        for (digit, (scalar, _)) in digits.iter_mut().zip(chunk) {
+            digit.recode(scalar);
         }
-        sum = sum.add(&pippenger_vartime(digits, |i| components(&chunk[i]).1));
+        sum = sum.add(&pippenger_vartime(digits, |i| &chunk[i].1));
+    }
+    sum
+}
+
+#[cfg(feature = "alloc")]
+fn pippenger_width(count: usize) -> usize {
+    match count {
+        0..16 => 4,
+        16..48 => 5,
+        48..160 => 6,
+        160..512 => 7,
+        _ => 8,
+    }
+}
+
+#[cfg(feature = "alloc")]
+fn recode_pippenger(encoding: &[u8; 56], width: usize, digits: &mut [i8]) {
+    let radix = 1u16 << width;
+    let mut carry = 0;
+    for (window, digit) in digits.iter_mut().enumerate() {
+        let bit = window * width;
+        let low = encoding[bit / 8];
+        let high = encoding.get(bit / 8 + 1).copied().unwrap_or(0);
+        let bits = (u16::from_le_bytes([low, high]) >> (bit % 8)) & (radix - 1);
+        // The sum is in [0, radix]. Round to the nearest multiple of radix,
+        // choosing a negative digit at the midpoint. The next carry is 0 or 1.
+        let value = bits + carry;
+        carry = (value + radix / 2) >> width;
+        *digit = (value as i16 - (carry * radix) as i16) as i8;
+    }
+    debug_assert_eq!(carry, 0);
+}
+
+/// Signed Pippenger for public inputs, with one window schedule for the full MSM.
+#[cfg(feature = "alloc")]
+#[inline(never)]
+pub(crate) fn pippenger_alloc_vartime(terms: &[(Scalar, Point)]) -> Point {
+    match terms {
+        [] => return Point::IDENTITY,
+        &[(k, p)] => return mul_vartime(k, p),
+        _ => {}
+    }
+    let active = terms
+        .iter()
+        .filter(|(k, p)| *k != Scalar::ZERO && !bool::from(p.is_identity()));
+    let count = active.clone().count();
+    if count == 0 {
+        return Point::IDENTITY;
+    }
+    let width = pippenger_width(count);
+    // Include a window starting at bit 446 if the width divides 446. Otherwise,
+    // for widths 4 through 8 at most width - 2 scalar bits reach the last window.
+    // Either way the top window can absorb the carry and its digit is nonnegative.
+    let windows = 446 / width + 1;
+    let mut digits = vec![0; count * windows];
+    let mut points = Vec::with_capacity(count);
+    for ((k, p), digits) in active.zip(digits.chunks_exact_mut(windows)) {
+        recode_pippenger(&bytes(k), width, digits);
+        points.push((p, p.cached()));
+    }
+
+    let mut buckets = vec![Point::IDENTITY; 1 << (width - 1)];
+    let mut sum = Point::IDENTITY;
+    let mut started = false;
+    for window in (0..windows).rev() {
+        let mut occupied = 0u128;
+        for ((p, cached), digits) in points.iter().zip(digits.chunks_exact(windows)) {
+            let digit = digits[window];
+            if digit == 0 {
+                continue;
+            }
+            let index = usize::from(digit.unsigned_abs() - 1);
+            let bit = 1u128 << index;
+            let bucket = &mut buckets[index];
+            *bucket = match (occupied & bit == 0, digit > 0) {
+                (true, true) => **p,
+                (true, false) => p.neg(),
+                (false, true) => bucket.add_cached(cached),
+                (false, false) => bucket.sub_cached(cached),
+            };
+            occupied |= bit;
+        }
+        if started {
+            sum = sum.double_n(width as u32);
+        }
+        if occupied == 0 {
+            continue;
+        }
+        // Adding the descending prefix sums weights bucket j by j + 1.
+        let top = 127 - occupied.leading_zeros() as usize;
+        let mut running = buckets[top];
+        sum = if started { sum.add(&running) } else { running };
+        for i in (0..top).rev() {
+            if occupied & (1u128 << i) != 0 {
+                running = running.add(&buckets[i]);
+            }
+            sum = sum.add(&running);
+        }
+        started = true;
     }
     sum
 }
@@ -774,10 +884,104 @@ mod tests {
                 .fold(Point::IDENTITY, |sum, (k, p)| sum.add(&mul_secret(k, p)));
             let actual = pippenger_vartime(&digits[..n], |i| &terms[i].1);
             assert_eq!(actual.encode(), expected.encode(), "{n} terms");
-            #[cfg(feature = "frost")]
             assert!(bool::from(
-                sum_products_vartime(&terms[..n], |(k, p)| (k, p)).ct_eq(&expected)
+                sum_products_vartime(&terms[..n]).ct_eq(&expected)
             ));
         }
+    }
+
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn adaptive_recoding_reconstructs_extreme_digits_and_top_windows() {
+        let mut maximum = [0xff; 56];
+        maximum[55] = 0x3f;
+        let full = U448::from_le_slice(&maximum);
+        for width in 4..=8 {
+            let half = 1u8 << (width - 1);
+            let check = |value: U448| {
+                let mut digits = vec![0; 446 / width + 1];
+                recode_pippenger(&value.to_le_bytes().into(), width, &mut digits);
+                assert!(*digits.last().unwrap() >= 0);
+                let mut reconstructed = U448::ZERO;
+                for &digit in digits.iter().rev() {
+                    assert!((-i16::from(half)..i16::from(half)).contains(&i16::from(digit)));
+                    reconstructed = reconstructed.shl_vartime(width as u32);
+                    let magnitude = U448::from_u8(digit.unsigned_abs());
+                    reconstructed = if digit < 0 {
+                        reconstructed.wrapping_sub(&magnitude)
+                    } else {
+                        reconstructed.wrapping_add(&magnitude)
+                    };
+                }
+                assert_eq!(reconstructed, value, "width {width}");
+                digits
+            };
+            assert_eq!(check(U448::from_u8(half - 1))[0], (half - 1) as i8);
+            assert_eq!(
+                check(U448::from_u8(half))[..2],
+                [-(i16::from(half)) as i8, 1]
+            );
+            assert_eq!(check(U448::ZERO)[0], 0);
+            assert_eq!(check(full)[0], -1);
+            assert_eq!(check(full)[446 / width], 1 << (446 % width));
+            check((-Scalar::ONE).retrieve());
+            check((-Scalar::ONE - Scalar::ONE).retrieve());
+        }
+    }
+
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn adaptive_pippenger_matches_secret_multiplications_at_each_width() {
+        let g = generator();
+        let mut p = g;
+        let mut terms = Vec::new();
+        let mut expected = Point::IDENTITY;
+        let high = Scalar::new(&U448::from_u8(63).shl_vartime(440));
+        for (n, width) in [
+            (0, 4),
+            (1, 4),
+            (2, 4),
+            (15, 4),
+            (16, 5),
+            (47, 5),
+            (48, 6),
+            (64, 6),
+            (159, 6),
+            (160, 7),
+            (200, 7),
+            (511, 7),
+            (512, 8),
+        ] {
+            for i in terms.len()..n {
+                let k = match i {
+                    0 => -Scalar::ONE,
+                    1 => -Scalar::ONE - Scalar::ONE,
+                    2 => high,
+                    _ => *hash::scalar(b"Pippenger test", &[&(i as u64).to_le_bytes()]),
+                };
+                expected = expected.add(&mul_secret(&k, &p));
+                terms.push((k, p));
+                p = p.double();
+            }
+            assert_eq!(pippenger_width(n), width);
+            let actual = pippenger_alloc_vartime(&terms);
+            assert!(
+                bool::from(actual.ct_eq(&expected)),
+                "{n} terms, width {width}"
+            );
+        }
+
+        assert!(bool::from(
+            pippenger_alloc_vartime(&[(Scalar::ZERO, g), (Scalar::ONE, Point::IDENTITY)])
+                .is_identity()
+        ));
+        let half = Scalar::new(&U448::from_u8(128));
+        terms.extend([
+            (Scalar::ZERO, p),
+            (Scalar::ONE, Point::IDENTITY),
+            (half, p),
+            (half, p.neg()),
+        ]);
+        assert!(bool::from(pippenger_alloc_vartime(&terms).ct_eq(&expected)));
     }
 }

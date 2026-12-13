@@ -37,6 +37,7 @@ impl KeyAggContext {
         }
         let list_hash = hash::finish::<64>(h);
         let mut participants = Vec::with_capacity(keys.len());
+        let mut terms = Vec::new();
         let mut sum = Point::IDENTITY;
         for key in keys {
             let a = if Some(key) == second {
@@ -47,9 +48,14 @@ impl KeyAggContext {
             if a == Scalar::ZERO {
                 return Err(Error::ZeroScalar);
             }
-            sum = sum.add(&group::mul_vartime(a, key.point));
+            if a == Scalar::ONE {
+                sum = sum.add(&key.point);
+            } else {
+                terms.push((a, key.point));
+            }
             participants.push((*key, a));
         }
+        sum = sum.add(&group::sum_products_vartime(&terms));
         Ok(Self {
             keys: participants,
             list_hash,
@@ -209,17 +215,21 @@ impl<'a> Session<'a> {
         self.terms(index)?.verify(partial)
     }
 
-    /// Check every contribution in key-list order, apply the accumulated
-    /// tweak correction, and verify the resulting Schnorr signature.
+    /// Batch-check the contributions, apply the accumulated tweak correction,
+    /// and verify the resulting Schnorr signature. A failed contribution check
+    /// reports the first invalid response in key-list order.
     pub fn aggregate(&self, partials: &[PartialSignature]) -> Result<Signature, Error> {
         if partials.len() != self.nonces.len() {
             return Err(Error::InvalidCount);
         }
-        let mut s = self.challenge * self.keys.tweak;
-        for (i, p) in partials.iter().enumerate() {
-            self.verify_partial(i, p)?;
-            s += p.0;
-        }
+        let terms = (0..partials.len())
+            .map(|i| self.terms(i))
+            .collect::<Result<Vec<_>, _>>()?;
+        let entries: Vec<_> = terms.iter().zip(partials).collect();
+        Terms::verify_batch(&entries)?;
+        let s = partials
+            .iter()
+            .fold(self.challenge * self.keys.tweak, |s, p| s + p.0);
         Signature::checked(&self.r, s, &self.keys.public, self.msg)
     }
 }

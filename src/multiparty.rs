@@ -6,9 +6,12 @@ use crate::{
     point::Point,
     scalar::{self, Scalar},
 };
-use alloc::boxed::Box;
+use alloc::{boxed::Box, vec::Vec};
 use rand_core::TryCryptoRng;
+use shake::Update;
 use zeroize::{ZeroizeOnDrop, Zeroizing};
+
+const PARTIAL_BATCH: &[u8] = b"Decaf448-Multiparty/v1/partialbatch";
 
 /// Two public, non-identity commitments from round one.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -162,11 +165,97 @@ impl Terms {
             Err(Error::InvalidPartial(self.signer))
         }
     }
+
+    pub(crate) fn verify_batch(entries: &[(&Self, &PartialSignature)]) -> Result<(), Error> {
+        if entries.len() > 1 && partial_batch_equation(entries) {
+            return Ok(());
+        }
+        Self::verify_individually(entries)
+    }
+
+    pub(crate) fn verify_individually(entries: &[(&Self, &PartialSignature)]) -> Result<(), Error> {
+        for (terms, partial) in entries {
+            terms.verify(partial)?;
+        }
+        Ok(())
+    }
+}
+
+fn partial_batch_equation(entries: &[(&Terms, &PartialSignature)]) -> bool {
+    // Bind the ordered list of public equations, including every response,
+    // before deriving weights. Every field has a fixed-length encoding.
+    let mut transcript = hash::tagged(PARTIAL_BATCH);
+    transcript.update(&(entries.len() as u64).to_le_bytes());
+    for (terms, partial) in entries {
+        transcript.update(&(terms.signer as u64).to_le_bytes());
+        transcript.update(&partial.to_bytes());
+        transcript.update(&terms.nonce.to_bytes());
+        transcript.update(&terms.key.encode());
+        transcript.update(&scalar::bytes(&terms.binding));
+        transcript.update(&scalar::bytes(&terms.weight));
+    }
+    let digest = hash::finish::<64>(transcript);
+    let mut products = Vec::with_capacity(3 * entries.len() - 1);
+    let (first, partial) = entries[0];
+    let mut response = partial.0;
+    for (i, &(terms, partial)) in entries.iter().enumerate() {
+        let r = if i == 0 {
+            Scalar::ONE
+        } else {
+            let r = *hash::scalar(PARTIAL_BATCH, &[&digest, &(i as u64).to_le_bytes()]);
+            if r == Scalar::ZERO {
+                return false;
+            }
+            response += r * partial.0;
+            products.push((-r, terms.nonce.first.point));
+            r
+        };
+        products.push((-r * terms.binding, terms.nonce.second.point));
+        products.push((-r * terms.weight, terms.key));
+    }
+    // Every term on the right of z_i G = D_i + binding_i E_i + weight_i P_i
+    // is subtracted. Subtract the first D directly because its weight is one.
+    let total = group::mul_base_vartime(&response)
+        .add(&first.nonce.first.point.neg())
+        .add(&group::pippenger_alloc_vartime(&products));
+    bool::from(total.is_identity())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn batch_equation_distinguishes_valid_and_cancelling_responses() {
+        let g = VerifyingKey::new(&group::generator()).unwrap();
+        let nonce = PublicNonce {
+            first: g,
+            second: g,
+        };
+        let [first, second] = [17, 91].map(|signer| Terms {
+            signer,
+            key: g.point,
+            nonce,
+            binding: Scalar::ONE,
+            weight: Scalar::ONE,
+        });
+        let z = Scalar::ONE + Scalar::ONE + Scalar::ONE;
+        let valid = PartialSignature(z);
+        let plus = PartialSignature(z + Scalar::ONE);
+        let minus = PartialSignature(z - Scalar::ONE);
+        let good = [(&first, &valid), (&second, &valid)];
+        let bad = [(&first, &plus), (&second, &minus)];
+        assert!(partial_batch_equation(&good));
+        assert!(!partial_batch_equation(&bad));
+        assert_eq!(Terms::verify_batch(&good), Ok(()));
+        assert_eq!(Terms::verify_batch(&bad), Err(Error::InvalidPartial(17)));
+        assert_eq!(Terms::verify_batch(&[]), Ok(()));
+        assert_eq!(Terms::verify_batch(&[(&first, &valid)]), Ok(()));
+        assert_eq!(
+            Terms::verify_batch(&[(&second, &minus)]),
+            Err(Error::InvalidPartial(91))
+        );
+    }
 
     #[test]
     fn release_check_rejects_faulty_partial() {
