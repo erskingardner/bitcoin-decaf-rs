@@ -346,6 +346,25 @@ theorem Decaf.rust_encode_coset {p : ℕ} [Fact (Nat.Prime p)] (hp : p = 4 * Dec
     Decaf.Rust.encode Decaf.evenRoot d a inv q
   sha256 f8ea9e65c9437bc7e8a5059243df1637e24d191b2c2d1a3dce963f836fa7cb00
 
+theorem Decaf.rust_encode_identity {p : ℕ} [Fact (Nat.Prime p)] (d a inv : ZMod p) (q : Decaf.Rust.Point (ZMod p))
+  (hx : q.x = 0) (ht : q.t = 0) : Decaf.Rust.encode Decaf.evenRoot d a inv q = 0
+  sha256 702ead681db4d7843a16572ce58f8499546a60de4f3d9f9cde7f8aefffdd3929
+
+theorem Decaf.rust_encode_normalized_root {p : ℕ} [Fact (Nat.Prime p)] (hp : p = 4 * Decaf.exponent + 3) (d a inv : ZMod p)
+  (q : Decaf.Rust.Point (ZMod p)) :
+  Decaf.Rust.encode Decaf.evenRoot d a inv q =
+    have u := (q.x + q.t) * (q.x - q.t);
+    have r := Decaf.evenRoot ((u * (1 - d) * q.x ^ 2) ^ Decaf.exponent);
+    have ratio := Decaf.evenRoot (r * u * a);
+    Decaf.evenRoot ((1 - d) * r * q.x * (inv * ratio * q.z - q.t))
+  sha256 84f32c8400997afd2a131dd4b0e1e0273d1fb55a0fed03d6d09abf63f55598fb
+
+theorem Decaf.rust_encode_scaled {p : ℕ} [Fact (Nat.Prime p)] (hp : p = 4 * Decaf.exponent + 3) (d a inv x y z : ZMod p)
+  (hz : z ≠ 0) :
+  Decaf.Rust.encode Decaf.evenRoot d a inv (Decaf.scaled x y z) =
+    Decaf.Rust.encode Decaf.evenRoot d a inv (Decaf.scaled x y 1)
+  sha256 9b39f944e6963895e15569157d599fa93f12d0d78215135ece37b3ec16cbd33d
+
 theorem Decaf.rust_equal.{u_1} {F : Type u_1} [Field F] (x y u v z w : F) (hz : z ≠ 0) (hw : w ≠ 0) :
   Decaf.Rust.equal (Decaf.scaled x y z) (Decaf.scaled u v w) ↔ x * v = y * u
   sha256 09ca67132c0987bacd4f067bca7d8dd6402d355bcb5332c741b3a2bc48e4caa1

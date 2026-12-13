@@ -102,10 +102,13 @@ fn expr(e: &Expr) -> String {
             }
             let x = expr(&m.receiver);
             let args = m.args.iter().map(expr).collect::<Vec<_>>();
+            // Tight and loose limbs represent the same field values. The guarded
+            // wrappers establish which Fiat operation and bounds apply to each.
             match (m.method.to_string().as_str(), args.as_slice()) {
                 ("mul", [y]) => format!("({x} * {y})"),
-                ("add", [y]) => format!("({x} + {y})"),
-                ("sub", [y]) => format!("({x} - {y})"),
+                ("add" | "add_loose", [y]) => format!("({x} + {y})"),
+                ("sub" | "sub_loose", [y]) => format!("({x} - {y})"),
+                ("relax", []) => x,
                 ("neg", []) => format!("(-{x})"),
                 ("square", []) => format!("({x} ^ 2)"),
                 ("sqn", [n]) => format!("({x} ^ (2 ^ {n} : ℕ))"),

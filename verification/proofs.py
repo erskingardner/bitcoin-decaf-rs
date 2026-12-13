@@ -179,31 +179,37 @@ def check_controls():
     # Re-extract the changed Rust, bypassing ONLY the stale-file check. Compile
     # the definitions and the actual proof bodies together in a fresh module.
     src = directory.parents[1] / "src"
+    controls = [
+        ("h: b.sub_loose(&a)", "h: b.add_loose(&a)", "rust_add", "unsolved goals"),
+        ("was_square & !s_is_negative", "was_square & s_is_negative", "rust_decode", "unsolved goals"),
+        (".mul(z0)", "", "rust_encode_scaled", "'change' tactic failed"),
+    ]
+    point = (src / "point.rs").read_text()
+    proofs = (directory / "Decaf/Refinement.lean").read_text()
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
-        field = (src / "field.rs").read_text()
-        point = (src / "point.rs").read_text()
-        (tmp / "field.rs").write_text(field)
-        (tmp / "point.rs").write_text(point.replace("h: b.sub(&a)", "h: b.add(&a)")
-                                      .replace("was_square & !s_is_negative", "was_square & s_is_negative"))
-        generated = extract(tmp).decode()
-        proofs = (directory / "Decaf/Refinement.lean").read_text()
-        combined = generated.replace("public import Mathlib.Algebra.Field.Basic",
-                                     "public import Decaf.Prime") + "\nend\n" + proofs[proofs.index("public section"):]
+        (tmp / "field.rs").write_bytes((src / "field.rs").read_bytes())
         path = tmp / "Fault.lean"
-        path.write_text(combined)
-        run = subprocess.run(["lake", "env", "lean", str(path)], cwd=directory,
-                             text=True, capture_output=True, timeout=180)
-        failures = [int(x) for x in re.findall(r"Fault.lean:(\d+):\d+: error: unsolved goals", run.stdout)]
-        for theorem in ("rust_add", "rust_decode"):
+        for before, after, theorem, diagnostic in controls:
+            if point.count(before) != 1:
+                raise SystemExit(f"Review mutation site for {theorem}")
+            (tmp / "point.rs").write_text(point.replace(before, after))
+            generated = extract(tmp).decode()
+            combined = generated.replace("public import Mathlib.Algebra.Field.Basic",
+                                         "public import Decaf.Prime") + "\nend\n" + proofs[proofs.index("public section"):]
+            path.write_text(combined)
+            run = subprocess.run(["lake", "env", "lean", str(path)], cwd=directory,
+                                 text=True, capture_output=True, timeout=180)
+            failures = [int(line) for line in re.findall(
+                rf"Fault.lean:(\d+):\d+: error: {re.escape(diagnostic)}", run.stdout)]
             start = combined.index("theorem " + theorem + " ")
-            end = combined.index(":= by", start)
-            lines = range(combined.count("\n", 0, start)+1, combined.count("\n", 0, end)+2)
-            if not any(n in lines for n in failures):
+            proof = combined.index(":= by", start)
+            next_decl = re.search(r"^(?:/--|theorem |end )", combined[proof:], re.MULTILINE)
+            end = proof + next_decl.start()
+            lines = range(combined.count("\n", 0, start) + 1, combined.count("\n", 0, end) + 1)
+            if not run.returncode or not any(n in lines for n in failures):
                 raise SystemExit(f"Missing proof failure for {theorem}\n" + (run.stdout + run.stderr)[:2000])
-        if not run.returncode:
-            raise SystemExit("Lean unexpectedly accepted mutated Rust")
-        print("Lean rejected the changed addition sign and decoder parity", flush=True)
+            print(f"Lean rejected the Rust mutation at {theorem}", flush=True)
 
 
 def check_limb_controls(backend, width, source, addition):

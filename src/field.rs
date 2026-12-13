@@ -1,9 +1,8 @@
 //! `GF(p)`, `p = 2^448 - 2^224 - 1`, using 8 56-bit limbs on 64-bit targets and
 //! 16 28-bit limbs on 32-bit targets.
 //!
-//! Every operation returns a tightly carried element, so callers never track limb bounds. That
-//! costs a carry after each addition and subtraction; it is a few dozen instructions next to a
-//! multiplication's hundreds.
+//! Field elements are tightly carried by default. Addition and subtraction can defer the
+//! carry when their results go directly into multiplication or squaring.
 
 #[cfg(target_pointer_width = "32")]
 use fiat_crypto::p448_solinas_32 as p448;
@@ -25,10 +24,23 @@ use p448::{
 #[derive(Clone, Copy)]
 pub struct Fe(Tight);
 
-const fn relax(a: &Tight) -> Loose {
-    let mut out = Loose([0; LIMBS]);
-    fiat_p448_relax(&mut out, a);
-    out
+/// An uncarried field element ready for multiplication or squaring.
+pub struct LooseFe(Loose);
+
+impl LooseFe {
+    #[inline(never)]
+    pub const fn mul(&self, rhs: &Self) -> Fe {
+        let mut out = Tight([0; LIMBS]);
+        fiat_p448_carry_mul(&mut out, &self.0, &rhs.0);
+        Fe(out)
+    }
+
+    #[inline(never)]
+    pub fn square(&self) -> Fe {
+        let mut out = Tight([0; LIMBS]);
+        fiat_p448_carry_square(&mut out, &self.0);
+        Fe(out)
+    }
 }
 
 const fn hex_nibble(c: u8) -> u8 {
@@ -87,21 +99,18 @@ impl Fe {
         out
     }
 
-    #[inline(never)]
+    #[inline(always)]
     pub const fn mul(&self, rhs: &Self) -> Self {
-        let mut out = Tight([0; LIMBS]);
-        fiat_p448_carry_mul(&mut out, &relax(&self.0), &relax(&rhs.0));
-        Self(out)
+        self.relax().mul(&rhs.relax())
     }
 
-    #[inline(never)]
+    #[inline(always)]
     pub fn square(&self) -> Self {
-        let mut out = Tight([0; LIMBS]);
-        fiat_p448_carry_square(&mut out, &relax(&self.0));
-        Self(out)
+        self.relax().square()
     }
 
     /// `self^(2^n)`.
+    #[inline(never)]
     pub fn sqn(&self, n: u32) -> Self {
         let mut x = *self;
         for _ in 0..n {
@@ -119,16 +128,33 @@ impl Fe {
 
     #[inline(always)]
     pub const fn add(&self, rhs: &Self) -> Self {
-        let mut out = Loose([0; LIMBS]);
-        fiat_p448_add(&mut out, &self.0, &rhs.0);
-        Self::carry(&out)
+        Self::carry(&self.add_loose(rhs).0)
     }
 
     #[inline(always)]
     pub fn sub(&self, rhs: &Self) -> Self {
+        Self::carry(&self.sub_loose(rhs).0)
+    }
+
+    #[inline(always)]
+    pub const fn relax(&self) -> LooseFe {
+        let mut out = Loose([0; LIMBS]);
+        fiat_p448_relax(&mut out, &self.0);
+        LooseFe(out)
+    }
+
+    #[inline(always)]
+    pub const fn add_loose(&self, rhs: &Self) -> LooseFe {
+        let mut out = Loose([0; LIMBS]);
+        fiat_p448_add(&mut out, &self.0, &rhs.0);
+        LooseFe(out)
+    }
+
+    #[inline(always)]
+    pub fn sub_loose(&self, rhs: &Self) -> LooseFe {
         let mut out = Loose([0; LIMBS]);
         fiat_p448_sub(&mut out, &self.0, &rhs.0);
-        Self::carry(&out)
+        LooseFe(out)
     }
 
     #[inline(always)]
@@ -153,7 +179,7 @@ impl Fe {
     }
 
     /// `self^((p - 3) / 4)`. The exponent is 223 one bits, a zero, then 222 one bits.
-    fn pow_p_minus_3_div_4(&self) -> Self {
+    pub fn pow_p_minus_3_div_4(&self) -> Self {
         // `x_k = self^(2^k - 1)`; `x_{a+b} = x_a^(2^b) * x_b`.
         let x1 = *self;
         let x2 = x1.square().mul(&x1);
@@ -161,11 +187,11 @@ impl Fe {
         let x6 = x3.sqn(3).mul(&x3);
         let x12 = x6.sqn(6).mul(&x6);
         let x24 = x12.sqn(12).mul(&x12);
-        let x30 = x24.sqn(6).mul(&x6);
         let x48 = x24.sqn(24).mul(&x24);
         let x96 = x48.sqn(48).mul(&x48);
         let x192 = x96.sqn(96).mul(&x96);
-        let x222 = x192.sqn(30).mul(&x30);
+        let x216 = x192.sqn(24).mul(&x24);
+        let x222 = x216.sqn(6).mul(&x6);
         let x223 = x222.square().mul(&x1);
         x223.sqn(223).mul(&x222)
     }
@@ -188,7 +214,7 @@ impl Fe {
 
 impl ConstantTimeEq for Fe {
     fn ct_eq(&self, other: &Self) -> Choice {
-        self.encode().ct_eq(&other.encode())
+        self.sub(other).is_zero()
     }
 }
 
@@ -244,6 +270,24 @@ mod tests {
         assert!(Fe::from_bytes_canonical(&p).is_none());
         p[0] = 0xfe;
         assert!(Fe::from_bytes_canonical(&p).is_some());
+    }
+
+    #[test]
+    fn ct_eq_handles_unreduced_and_distinct_values() {
+        let mut p_bytes = [0xffu8; 56];
+        p_bytes[28] = 0xfe;
+        let unreduced_zero = Fe::from_bytes_unchecked(&p_bytes);
+        let p_minus_1 = Fe::ZERO.sub(&Fe::ONE);
+
+        for x in [Fe::ZERO, Fe::ONE, p_minus_1, Fe::from_u64(123_456_789)] {
+            assert!(bool::from(x.ct_eq(&x)));
+            assert!(bool::from(x.ct_eq(&x.neg().neg())));
+            assert!(bool::from(x.ct_eq(&x.add(&unreduced_zero))));
+            assert!(!bool::from(x.ct_eq(&x.add(&Fe::ONE))));
+            assert_eq!(bool::from(x.ct_eq(&Fe::ZERO)), bool::from(x.is_zero()));
+        }
+        assert!(bool::from(unreduced_zero.ct_eq(&Fe::ZERO)));
+        assert!(bool::from(Fe::ZERO.ct_eq(&unreduced_zero)));
     }
 
     #[test]
