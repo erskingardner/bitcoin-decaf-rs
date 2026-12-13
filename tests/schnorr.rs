@@ -48,17 +48,17 @@ fn original_vectors() {
 }
 
 #[test]
-fn verify_batches_across_strauss_boundaries() {
+fn verify_batches_across_pippenger_boundaries() {
     let mut rng = Fixture(37);
-    let keys: Vec<_> = (1..=11).map(key).collect();
-    let messages: Vec<_> = (1..=11).map(|i| vec![i as u8; i * 37]).collect();
+    let keys: Vec<_> = (1..=33).map(key).collect();
+    let messages: Vec<_> = (1..=33).map(|i| vec![i as u8; i * 37]).collect();
     let public: Vec<_> = keys.iter().map(SigningKey::verifying_key).collect();
     let signatures: Vec<_> = keys
         .iter()
         .zip(&messages)
         .map(|(k, m)| k.sign(m, &mut rng).unwrap())
         .collect();
-    let mut items: Vec<_> = (0..11)
+    let mut items: Vec<_> = (0..keys.len())
         .map(|i| BatchItem {
             key: &public[i],
             message: &messages[i],
@@ -67,7 +67,7 @@ fn verify_batches_across_strauss_boundaries() {
         .collect();
     assert_eq!(verify_batch(&[], &mut rng), Err(Error::InvalidCount));
     assert_eq!(verify_batch(&items, &mut Failed), Err(Error::Randomness));
-    for n in 1..=items.len() {
+    for n in [1, 2, 15, 16, 17, 31, 32, 33] {
         verify_batch(&items[..n], &mut rng).unwrap();
         items[n - 1].message = b"wrong";
         assert_eq!(
@@ -277,16 +277,16 @@ fn batch_coefficients_prevent_cancelling_errors() {
         assert_eq!(pk.verify(MSG, &invalid), Err(Error::InvalidSignature));
     }
     // Opposite errors cancel exactly if two positions share a coefficient.
-    for (a, b) in (0..9).flat_map(|a| (a + 1..9).map(move |b| (a, b))) {
+    for (a, b) in [(0, 1), (15, 16), (1, 16), (1, 17), (17, 32)] {
         let mut items = [BatchItem {
             key: &pk,
             message: MSG,
             signature: &valid,
-        }; 9];
+        }; 33];
         items[a].signature = &plus;
         items[b].signature = &minus;
         assert_eq!(
-            verify_batch(&items, &mut Fixture(41)),
+            verify_batch(&items[..=b], &mut Fixture(41)),
             Err(Error::InvalidSignature),
             "{a}, {b}"
         );

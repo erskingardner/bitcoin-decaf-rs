@@ -1,5 +1,5 @@
-//! Fixed-schedule multiplication for secrets. Width-5 Strauss for public inputs and for the
-//! release check of a response.
+//! Fixed-schedule multiplication for secrets. Width-4 Strauss and signed Pippenger for
+//! public inputs and the release check of a response.
 use crate::{
     point::{Affine, Cached, Point},
     scalar::{Scalar, bytes, secret_bytes},
@@ -8,6 +8,7 @@ use crate::{
 use subtle::{Choice, ConditionallySelectable, ConstantTimeEq};
 use zeroize::{Zeroize, Zeroizing};
 
+#[cfg(any(test, feature = "musig2"))]
 pub fn generator() -> Point {
     COMB[0][0].as_point()
 }
@@ -30,20 +31,27 @@ fn select(row: &[Affine; 8], digit: i8) -> Affine {
 
 /// Digit 8w+r contributes to accumulator r. Combine by Horner's rule.
 ///
-/// Each point an operation returns is bound to a local and wiped there once it is stored,
-/// and the caller gets a copy of the sum. See the note on secrets in `scalar`.
+/// The accumulators and arithmetic temporaries are wiped before returning a copy of the sum.
+/// See the note on secrets in `scalar`.
 #[inline(never)]
 pub fn mul_base(k: &Scalar) -> Zeroizing<Point> {
     // Signed radix 16. The top nibble is at most 3 before carry since k < 2^446.
     let mut digits = Zeroizing::new([0i8; 112]);
     crate::recoding::radix16(&secret_bytes(k), &mut digits);
-    let mut acc = Zeroizing::new([Point::IDENTITY; 8]);
-    for (i, &d) in digits.iter().enumerate() {
-        let mut selected = select(&COMB[i / 8], d);
-        let mut next = acc[i % 8].add_affine(&selected);
+    let mut acc = [Point::IDENTITY; 8];
+    for (slot, &digit) in acc.iter_mut().zip(&digits[..8]) {
+        let mut selected = select(&COMB[0], digit);
+        *slot = selected.as_point();
         selected.zeroize();
-        acc[i % 8] = next;
-        next.zeroize();
+    }
+    for (row, row_digits) in COMB.iter().zip(digits.chunks_exact(8)).skip(1) {
+        for (slot, &digit) in acc.iter_mut().zip(row_digits) {
+            let mut selected = select(row, digit);
+            let mut next = slot.add_affine(&selected);
+            selected.zeroize();
+            *slot = next;
+            next.zeroize();
+        }
     }
     let mut sum = Zeroizing::new(acc[7]);
     for r in (0..7).rev() {
@@ -53,6 +61,7 @@ pub fn mul_base(k: &Scalar) -> Zeroizing<Point> {
         shifted.zeroize();
         next.zeroize();
     }
+    acc.zeroize();
     sum.clone()
 }
 
@@ -85,61 +94,231 @@ pub fn mul_secret(k: &Scalar, p: &Point) -> Zeroizing<Point> {
 // becoming public. `declassify::Public` lists both kinds of response.
 const NAF_LEN: usize = 448;
 
-/// Read five bits at a time, carrying one bit between windows.
-fn wnaf(k: &Scalar) -> [i8; NAF_LEN] {
+// Nonzero width-4 wNAF digits are at least four bits apart. Each byte holds
+// the signed digit in its low nibble and its offset within the block above it.
+type Wnaf = [u8; NAF_LEN / 4];
+
+/// Write width-4 wNAF digits into a zero-filled buffer.
+#[inline(never)]
+fn wnaf(k: &Scalar, out: &mut Wnaf) {
     let encoding = bytes(k);
-    let mut out = [0; NAF_LEN];
     let mut i = 0;
     let mut carry = 0;
     while i < NAF_LEN {
         let (digit, next, bits) = crate::recoding::wnaf_step(&encoding, i, carry);
-        out[i] = digit;
-        carry = next;
-        i += bits;
+        if bits == 1 {
+            carry = next;
+            i += 1;
+        } else {
+            // The low four bits are unchanged by signed width-5 recoding.
+            // Balance that nibble and advance four bits with its own carry.
+            let low = digit & 15;
+            carry = (low + 8) >> 4;
+            out[i / 4] = ((i % 4) as u8) << 4 | low as u8;
+            i += 4;
+        }
     }
-    out
 }
 
-fn odd_multiples(p: &Point) -> [Cached; 8] {
-    let p2 = p.double().cached();
-    let mut m = *p;
-    let mut out = [p.cached(); 8];
-    for entry in out.iter_mut().skip(1) {
-        m = m.add_cached(&p2);
-        *entry = m.cached();
+fn wnaf_digit(digits: &Wnaf, bit: usize) -> i8 {
+    let byte = digits[bit / 4];
+    if usize::from(byte >> 4) == bit % 4 {
+        signed_nibble(byte)
+    } else {
+        0
     }
-    out
 }
 
-/// Strauss pass with bounded scratch space, independent of the batch size.
+#[inline(always)]
+fn odd_multiples(p: &Point, out: &mut [Cached; 4]) {
+    out[0] = p.cached();
+    let mut multiple = p.double();
+    let step = multiple.cached();
+    multiple = p.add_cached(&step);
+    out[1] = multiple.cached();
+    for entry in &mut out[2..] {
+        multiple = multiple.add_cached(&step);
+        *entry = multiple.cached();
+    }
+}
+
+/// Width-4 Strauss pass. The odd multiples of the generator live in the first comb row.
 #[inline(never)]
-pub fn multiscalar_vartime<const N: usize>(terms: &[(Scalar, Point); N]) -> Point {
-    let digits: [_; N] = core::array::from_fn(|i| wnaf(&terms[i].0));
-    let tables: [_; N] = core::array::from_fn(|i| odd_multiples(&terms[i].1));
+pub fn mul_base_plus_vartime<const N: usize>(
+    g_scalar: &Scalar,
+    terms: &[(Scalar, Point); N],
+) -> Point {
+    let mut g_digits: Wnaf = [0; NAF_LEN / 4];
+    let mut digits = [g_digits; N];
+    let mut tables = [[Cached::IDENTITY; 4]; N];
+    let mut active = *g_scalar != Scalar::ZERO;
+    if active {
+        wnaf(g_scalar, &mut g_digits);
+    }
+    for ((k, p), (d, table)) in terms.iter().zip(digits.iter_mut().zip(&mut tables)) {
+        if *k != Scalar::ZERO && !bool::from(p.is_identity()) {
+            wnaf(k, d);
+            odd_multiples(p, table);
+            active = true;
+        }
+    }
+    if !active {
+        return Point::IDENTITY;
+    }
+
     let mut sum = Point::IDENTITY;
+    let mut started = false;
     let mut owed = 0;
     for i in (0..NAF_LEN).rev() {
-        owed += 1;
-        for (d, table) in digits.iter().zip(&tables) {
-            let digit = d[i];
-            if digit != 0 {
+        owed += u32::from(started);
+        let g = wnaf_digit(&g_digits, i);
+        if g != 0 {
+            if owed != 0 {
                 sum = sum.double_n(owed);
                 owed = 0;
+            }
+            sum = add_base_digit(&sum, &COMB[0], g);
+            started = true;
+        }
+        for (d, table) in digits.iter().zip(&tables) {
+            let digit = wnaf_digit(d, i);
+            if digit != 0 {
+                if owed != 0 {
+                    sum = sum.double_n(owed);
+                    owed = 0;
+                }
                 let entry = &table[usize::from(digit.unsigned_abs() / 2)];
-                sum = if digit > 0 {
-                    sum.add_cached(entry)
+                if digit > 0 {
+                    sum = sum.add_cached(entry);
                 } else {
-                    sum.sub_cached(entry)
-                };
+                    sum = sum.sub_cached(entry);
+                }
+                started = true;
             }
         }
     }
-    sum.double_n(owed)
+    if owed != 0 { sum.double_n(owed) } else { sum }
 }
 
 #[cfg(any(feature = "frost", feature = "musig2"))]
 pub fn mul_vartime(k: Scalar, p: Point) -> Point {
-    multiscalar_vartime(&[(k, p)])
+    mul_base_plus_vartime(&Scalar::ZERO, &[(k, p)])
+}
+
+#[inline(never)]
+fn add_base_digit(sum: &Point, row: &[Affine; 8], digit: i8) -> Point {
+    let entry = &row[usize::from(digit.unsigned_abs() - 1)];
+    if digit > 0 {
+        sum.add_affine(entry)
+    } else {
+        sum.add_affine(&entry.neg())
+    }
+}
+
+/// Evaluate the comb a row of digits at a time in Horner order.
+#[inline(never)]
+pub fn mul_base_vartime(k: &Scalar) -> Point {
+    let mut digits = [0; 112];
+    crate::recoding::radix16(&bytes(k), &mut digits);
+    let mut sum = Point::IDENTITY;
+    let mut started = false;
+    for r in (0..8).rev() {
+        if started {
+            sum = sum.double_n(4);
+        }
+        for (w, row) in COMB.iter().enumerate() {
+            let digit = digits[8 * w + r];
+            if digit != 0 {
+                sum = add_base_digit(&sum, row, digit);
+                started = true;
+            }
+        }
+    }
+    sum
+}
+
+fn signed_nibble(byte: u8) -> i8 {
+    ((byte << 4) as i8) >> 4
+}
+
+/// Two signed radix-16 digits per byte, low digit first.
+pub struct PackedRadix16([u8; 56]);
+
+impl PackedRadix16 {
+    pub const ZERO: Self = Self([0; 56]);
+
+    pub fn recode(&mut self, k: &Scalar) {
+        let mut digits = [0; 112];
+        crate::recoding::radix16(&bytes(k), &mut digits);
+        for (byte, pair) in self.0.iter_mut().zip(digits.chunks_exact(2)) {
+            *byte = (pair[0] as u8 & 15) | ((pair[1] as u8) << 4);
+        }
+    }
+
+    fn digit(&self, index: usize) -> i8 {
+        signed_nibble(self.0[index / 2] >> (4 * (index % 2)))
+    }
+}
+
+/// Signed Pippenger with eight reusable buckets. Borrow points by index so batch
+/// verification only needs scratch space for the packed digits and buckets.
+#[inline(never)]
+pub fn pippenger_vartime<'p>(
+    digits: &[PackedRadix16],
+    point: impl Fn(usize) -> &'p Point,
+) -> Point {
+    let mut buckets = [Point::IDENTITY; 8];
+    let mut sum = Point::IDENTITY;
+    let mut started = false;
+    for window in (0..112).rev() {
+        let mut occupied = 0u8;
+        for (i, d) in digits.iter().enumerate() {
+            let digit = d.digit(window);
+            if digit != 0 {
+                let p = point(i);
+                let index = usize::from(digit.unsigned_abs() - 1);
+                let bucket = &mut buckets[index];
+                let bit = 1 << index;
+                if occupied & bit == 0 {
+                    if digit > 0 {
+                        *bucket = *p;
+                    } else {
+                        *bucket = p.neg();
+                    }
+                } else {
+                    let cached = p.cached();
+                    if digit > 0 {
+                        *bucket = bucket.add_cached(&cached);
+                    } else {
+                        *bucket = bucket.sub_cached(&cached);
+                    }
+                }
+                occupied |= bit;
+            }
+        }
+        if started {
+            sum = sum.double_n(4);
+        }
+        if occupied == 0 {
+            continue;
+        }
+        // Adding the descending prefix sums weights bucket j by j + 1.
+        let top = 7 - occupied.leading_zeros() as usize;
+        let mut running = buckets[top];
+        if started {
+            sum = sum.add(&running);
+        } else {
+            sum = running;
+        }
+        for i in (0..top).rev() {
+            if occupied & (1 << i) != 0 {
+                running = running.add(&buckets[i]);
+            }
+            sum = sum.add(&running);
+        }
+        started = true;
+    }
+    sum
 }
 
 #[cfg(test)]
@@ -163,7 +342,7 @@ mod tests {
     }
 
     #[test]
-    fn three_multiplication_paths_agree() {
+    fn fixed_and_variable_time_base_multiplication_agree() {
         let edge = [
             Scalar::ZERO,
             Scalar::ONE,
@@ -174,7 +353,75 @@ mod tests {
         for k in edge.into_iter().chain(random) {
             let expected = mul_secret(&k, &generator()).encode();
             assert_eq!(mul_base(&k).encode(), expected);
-            assert_eq!(multiscalar_vartime(&[(k, generator())]).encode(), expected);
+            assert_eq!(mul_base_vartime(&k).encode(), expected);
+        }
+    }
+
+    #[test]
+    fn strauss_matches_separate_secret_multiplications() {
+        let g = generator();
+        let p = g.double();
+        let q = p.double().neg();
+        let edge = [
+            Scalar::ZERO,
+            Scalar::ONE,
+            -Scalar::ONE,
+            -Scalar::ONE - Scalar::ONE,
+        ];
+        let random = (0..32).map(|i| *hash::scalar(b"Strauss test", &[&[i]]));
+        for k in edge.into_iter().chain(random) {
+            let kg = mul_secret(&k, &g);
+            let kp = mul_secret(&k, &p);
+            let kq = mul_secret(&-k, &q);
+            assert_eq!(
+                mul_base_plus_vartime(&k, &[(k, p)]).encode(),
+                kg.add(&kp).encode()
+            );
+            assert_eq!(
+                mul_base_plus_vartime(&k, &[(k, p), (-k, q)]).encode(),
+                kg.add(&kp).add(&kq).encode()
+            );
+            assert_eq!(
+                mul_base_plus_vartime(&Scalar::ZERO, &[(Scalar::ZERO, p), (k, Point::IDENTITY)])
+                    .encode(),
+                Point::IDENTITY.encode()
+            );
+            #[cfg(any(feature = "frost", feature = "musig2"))]
+            assert_eq!(mul_vartime(k, p).encode(), kp.encode());
+        }
+    }
+
+    #[test]
+    fn pippenger_matches_separate_secret_multiplications() {
+        let mut high = [0xff; 56];
+        high[55] = 0x3e;
+        let mut high_scalar = Scalar::ZERO;
+        crate::scalar::parse(&high, &mut high_scalar).unwrap();
+        let g = generator();
+        let mut terms = [(Scalar::ZERO, Point::IDENTITY); 32];
+        terms[..5].copy_from_slice(&[
+            (high_scalar, g),
+            (high_scalar, g.neg()),
+            (Scalar::ONE, g.double()),
+            (-Scalar::ONE, g.double()),
+            (Scalar::ZERO, g),
+        ]);
+        for (i, term) in terms.iter_mut().enumerate().skip(5) {
+            *term = (
+                *hash::scalar(b"Pippenger test", &[&[i as u8]]),
+                g.double_n(i as u32),
+            );
+        }
+        let mut digits = [PackedRadix16::ZERO; 32];
+        for (d, (k, _)) in digits.iter_mut().zip(&terms) {
+            d.recode(k);
+        }
+        for n in [0, 1, 2, 15, 16, 17, 32] {
+            let expected = terms[..n]
+                .iter()
+                .fold(Point::IDENTITY, |sum, (k, p)| sum.add(&mul_secret(k, p)));
+            let actual = pippenger_vartime(&digits[..n], |i| &terms[i].1);
+            assert_eq!(actual.encode(), expected.encode(), "{n} terms");
         }
     }
 }

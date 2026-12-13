@@ -148,11 +148,13 @@ pub(crate) struct Terms {
 
 impl Terms {
     pub fn verify(&self, partial: &PartialSignature) -> Result<(), Error> {
-        let lhs = group::multiscalar_vartime(&[
-            (partial.0, group::generator()),
-            (-self.binding, self.nonce.second.point),
-            (-self.weight, self.key.point),
-        ]);
+        let lhs = group::mul_base_plus_vartime(
+            &partial.0,
+            &[
+                (-self.binding, self.nonce.second.point),
+                (-self.weight, self.key.point),
+            ],
+        );
         if bool::from(lhs.ct_eq(&self.nonce.first.point)) {
             Ok(())
         } else {

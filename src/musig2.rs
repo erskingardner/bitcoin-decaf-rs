@@ -220,7 +220,7 @@ impl<'a> Session<'a> {
             self.verify_partial(i, p)?;
             s += p.0;
         }
-        Signature::checked(self.r, s, &self.keys.public, self.msg)
+        Signature::checked(&self.r, s, &self.keys.public, self.msg)
     }
 }
 
