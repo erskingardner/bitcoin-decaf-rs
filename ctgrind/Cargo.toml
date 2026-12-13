@@ -16,8 +16,9 @@ test = false
 # The library's source files test these features, and the harness compiles all of the files.
 [features]
 default = ["musig2", "frost"]
-musig2 = []
-frost = []
+alloc = []
+musig2 = ["alloc"]
+frost = ["alloc"]
 
 [profile.release]
 debug = "line-tables-only"

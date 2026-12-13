@@ -13,8 +13,9 @@ publish = false
 
 [features]
 default = ["musig2", "frost"]
-musig2 = []
-frost = []
+alloc = []
+musig2 = ["alloc"]
+frost = ["alloc"]
 
 [dependencies]
 crypto-bigint = { version = "0.7.12", default-features = false, features = ["zeroize"] }

@@ -4,13 +4,16 @@ use crate::{
     point::Point,
     scalar::{self, Scalar},
 };
+#[cfg(feature = "alloc")]
+use alloc::{collections::BTreeMap, vec::Vec};
 use rand_core::TryCryptoRng;
 use shake::Update;
 use zeroize::Zeroizing;
 
 const BATCH: &[u8] = b"BIP0340-Decaf448/batch";
 const BATCH_COEFFICIENT: &[u8] = b"BIP0340-Decaf448/batchcoef";
-const BATCH_CHUNK: usize = 16;
+#[cfg(not(feature = "alloc"))]
+const BATCH_CHUNK: usize = 8;
 
 pub(crate) fn challenge(r: &[u8; 56], pk: &VerifyingKey, msg: &[u8]) -> Scalar {
     *hash::scalar(b"BIP0340-Decaf448/challenge", &[r, &pk.bytes, msg])
@@ -134,10 +137,14 @@ pub struct BatchItem<'a> {
 
 /// Verify a nonempty batch with fresh random coefficients bound to all inputs.
 ///
-/// This probabilistic check uses bounded stack space. Use individual
-/// verification when deterministic acceptance is required.
+/// With `alloc`, this probabilistic check uses heap scratch space proportional
+/// to the batch size. Without `alloc`, it processes the batch in fixed-size
+/// chunks on the stack. Use individual verification when deterministic
+/// acceptance is required.
 pub fn verify_batch(items: &[BatchItem<'_>], rng: &mut impl TryCryptoRng) -> Result<(), Error> {
-    let (response, sum) = combine(items, rng)?;
+    let mut response = Scalar::ZERO;
+    let mut sum = Point::IDENTITY;
+    combine(items, rng, &mut response, &mut sum)?;
     if bool::from(sum.ct_eq(&group::mul_base_vartime(&response))) {
         Ok(())
     } else {
@@ -160,22 +167,94 @@ fn batch_key(seed: [u8; 32], items: &[BatchItem<'_>]) -> [u8; 64] {
 
 // Both sides of the batch equation: sum u_i*s_i and sum (u_i*R_i + u_i*c_i*P_i).
 // Accepting or rejecting never reveals a coefficient, so the known-answer test
-// reads the two sides here.
-fn combine(items: &[BatchItem<'_>], rng: &mut impl TryCryptoRng) -> Result<(Scalar, Point), Error> {
+// reads the two sides here. Fill the caller's buffers to keep copies off the stack.
+fn combine(
+    items: &[BatchItem<'_>],
+    rng: &mut impl TryCryptoRng,
+    response: &mut Scalar,
+    sum: &mut Point,
+) -> Result<(), Error> {
     let Some(first) = items.first() else {
         return Err(Error::InvalidCount);
     };
     let mut seed = [0; 32];
     rng.try_fill_bytes(&mut seed)
         .map_err(|_| Error::Randomness)?;
-    let key = batch_key(seed, items);
     // The first nonce contributes directly because its coefficient is one.
-    let mut sum = first.signature.r.point;
-    let mut response = Scalar::ZERO;
+    if items.len() == 1 {
+        *response = first.signature.s;
+        *sum = combine_single(first);
+        Ok(())
+    } else {
+        *response = Scalar::ZERO;
+        *sum = first.signature.r.point;
+        combine_batch(items, &batch_key(seed, items), response, sum)
+    }
+}
+
+// Keep the single multiplication's scratch space off the chunked path.
+#[inline(never)]
+fn combine_single(item: &BatchItem<'_>) -> Point {
+    let e = challenge(&item.signature.r.bytes, item.key, item.message);
+    let ep = group::sum_products_vartime(&[(e, item.key.point)]);
+    item.signature.r.point.add(&ep)
+}
+
+fn batch_coefficient(key: &[u8; 64], i: usize) -> Result<Scalar, Error> {
+    let index = i as u64;
+    let u = *hash::scalar(BATCH_COEFFICIENT, &[key, &index.to_le_bytes()]);
+    if u == Scalar::ZERO {
+        Err(Error::InvalidSignature)
+    } else {
+        Ok(u)
+    }
+}
+
+#[cfg(feature = "alloc")]
+fn combine_batch(
+    items: &[BatchItem<'_>],
+    key: &[u8; 64],
+    response: &mut Scalar,
+    sum: &mut Point,
+) -> Result<(), Error> {
+    let mut terms = Vec::with_capacity(items.len() - 1);
+    let mut keys = BTreeMap::new();
+    for (i, item) in items.iter().enumerate() {
+        let u = if i == 0 {
+            Scalar::ONE
+        } else {
+            let u = batch_coefficient(key, i)?;
+            terms.push((u, item.signature.r.point));
+            u
+        };
+        *response += u * item.signature.s;
+        let e = challenge(&item.signature.r.bytes, item.key, item.message);
+        let (weight, _) = keys
+            .entry(item.key.bytes)
+            .or_insert((Scalar::ZERO, &item.key.point));
+        *weight += u * e;
+    }
+    terms.reserve_exact(keys.len());
+    terms.extend(
+        keys.into_values()
+            .filter_map(|(weight, point)| (weight != Scalar::ZERO).then_some((weight, *point))),
+    );
+    *sum = sum.add(&group::sum_products_vartime(&terms));
+    Ok(())
+}
+
+#[cfg(not(feature = "alloc"))]
+#[inline(never)]
+fn combine_batch(
+    items: &[BatchItem<'_>],
+    key: &[u8; 64],
+    response: &mut Scalar,
+    sum: &mut Point,
+) -> Result<(), Error> {
     for (pass, chunk) in items.chunks(BATCH_CHUNK).enumerate() {
         let start = usize::from(pass == 0);
         let mut digits = [group::PackedRadix16::ZERO; 2 * BATCH_CHUNK];
-        recode_batch_chunk(chunk, key, pass, start, &mut response, &mut digits)?;
+        recode_batch_chunk(chunk, key, pass, start, response, &mut digits)?;
         let points = group::pippenger_vartime(&digits[start..2 * chunk.len()], |i| {
             let slot = i + start;
             let item = &chunk[slot / 2];
@@ -185,37 +264,33 @@ fn combine(items: &[BatchItem<'_>], rng: &mut impl TryCryptoRng) -> Result<(Scal
                 &item.key.point
             }
         });
-        sum = sum.add(&points);
+        *sum = sum.add(&points);
     }
-    Ok((response, sum))
+    Ok(())
 }
 
 // Keep the coefficient and challenge arithmetic off the stack during Pippenger.
+#[cfg(not(feature = "alloc"))]
 #[inline(never)]
 fn recode_batch_chunk(
     chunk: &[BatchItem<'_>],
-    key: [u8; 64],
+    key: &[u8; 64],
     pass: usize,
     start: usize,
     response: &mut Scalar,
     digits: &mut [group::PackedRadix16; 2 * BATCH_CHUNK],
 ) -> Result<(), Error> {
     for (i, item) in chunk.iter().enumerate() {
-        let index = (pass * BATCH_CHUNK + i) as u64;
-        let e = challenge(&item.signature.r.bytes, item.key, item.message);
-        let key_scalar = if i < start {
-            *response += item.signature.s;
-            e
+        let u = if i < start {
+            Scalar::ONE
         } else {
-            let u = *hash::scalar(BATCH_COEFFICIENT, &[&key, &index.to_le_bytes()]);
-            if u == Scalar::ZERO {
-                return Err(Error::InvalidSignature);
-            }
-            *response += u * item.signature.s;
+            let u = batch_coefficient(key, pass * BATCH_CHUNK + i)?;
             digits[2 * i].recode(&u);
-            u * e
+            u
         };
-        digits[2 * i + 1].recode(&key_scalar);
+        *response += u * item.signature.s;
+        let e = challenge(&item.signature.r.bytes, item.key, item.message);
+        digits[2 * i + 1].recode(&(u * e));
     }
     Ok(())
 }
@@ -276,7 +351,9 @@ mod tests {
             signature: &signatures[i],
         });
         let seed = core::array::from_fn(|i| 41 + i as u8);
-        let (response, sum) = combine(&items, &mut Seed(seed)).unwrap();
+        let mut response = Scalar::ZERO;
+        let mut sum = Point::IDENTITY;
+        combine(&items, &mut Seed(seed), &mut response, &mut sum).unwrap();
         assert_eq!(scalar::bytes(&response), vector("batch.response"));
         assert_eq!(sum.encode(), vector("batch.sum"));
     }

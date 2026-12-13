@@ -67,6 +67,10 @@ fn verify_batches_across_pippenger_boundaries() {
         .collect();
     assert_eq!(verify_batch(&[], &mut rng), Err(Error::InvalidCount));
     assert_eq!(verify_batch(&items, &mut Failed), Err(Error::Randomness));
+    assert_eq!(
+        verify_batch(&items[..1], &mut Failed),
+        Err(Error::Randomness)
+    );
     for n in [1, 2, 15, 16, 17, 31, 32, 33] {
         verify_batch(&items[..n], &mut rng).unwrap();
         items[n - 1].message = b"wrong";
@@ -75,6 +79,44 @@ fn verify_batches_across_pippenger_boundaries() {
             Err(Error::InvalidSignature)
         );
         items[n - 1].message = &messages[n - 1];
+    }
+}
+
+#[test]
+fn verify_batches_with_repeated_keys_and_distinct_messages() {
+    let keys = [key(3), key(9), key(42)];
+    let public = keys.each_ref().map(SigningKey::verifying_key);
+    let mut rng = Fixture(91);
+    let messages: Vec<_> = (0u16..128).map(u16::to_le_bytes).collect();
+    for different_keys in [1, keys.len()] {
+        let signatures: Vec<_> = messages
+            .iter()
+            .enumerate()
+            .map(|(i, msg)| keys[i % different_keys].sign(msg, &mut rng).unwrap())
+            .collect();
+        let mut items: Vec<_> = messages
+            .iter()
+            .zip(&signatures)
+            .enumerate()
+            .map(|(i, (message, signature))| BatchItem {
+                key: &public[i % different_keys],
+                message,
+                signature,
+            })
+            .collect();
+        for size in [4, 16, 64, 128] {
+            verify_batch(&items[..size], &mut rng).unwrap();
+            items[..size].reverse();
+            verify_batch(&items[..size], &mut rng).unwrap();
+            items[size - 1].message = b"wrong";
+            assert_eq!(
+                verify_batch(&items[..size], &mut rng),
+                Err(Error::InvalidSignature),
+                "{size} entries with {different_keys} distinct keys"
+            );
+            items[size - 1].message = &messages[0];
+            items[..size].reverse();
+        }
     }
 }
 

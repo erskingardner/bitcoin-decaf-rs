@@ -38,11 +38,11 @@ Run `cargo run --locked --example cooperative` for [both multiparty protocols](e
 | API | What it provides |
 | --- | --- |
 | `SigningKey`, `VerifyingKey` | Key generation, canonical parsing and serialization, additive and multiplicative tweaks, negation, public key sums and Decaf448 key agreement |
-| `Signature`, `verify_batch` | Single signing with auxiliary randomness, verification and randomized, bounded-scratch batch verification |
+| `Signature`, `verify_batch` | Single signing with auxiliary randomness, verification and randomized batch verification |
 | `musig2` | Ordered key aggregation, additive tweaks, two-nonce signing, partial verification and checked aggregation |
 | `frost` | Trusted-dealer t-of-n sharing, verified import against public polynomial commitments, subset signing, partial verification and checked aggregation |
 
-The crate targets Rust 1.87 or later and uses `no_std`. Both default features, `musig2` and `frost`, use `alloc`. With `default-features = false` the core needs no heap. Applications can enable either protocol separately. Batch verification processes 16 items at a time using eight point buckets and packed scalar digits. Check stack limits on constrained devices.
+The crate targets Rust 1.87 or later and uses `no_std`. Both default features, `musig2` and `frost`, enable `alloc`. Applications can enable `alloc` separately to use adaptive batch verification with scratch space proportional to the batch size. With `default-features = false` and no features enabled, the core needs no heap. Batch verification then processes 8 items at a time using eight point buckets and packed scalar digits.
 
 The six direct library dependencies are `fiat-crypto` for the base field, `crypto-bigint` for scalars, `shake` for SHAKE256, `rand_core` for RNG traits, `subtle` for selection and equality, and `zeroize` for secret storage. Default dependency features are disabled. The library forbids unsafe Rust. The isolated test tools have separate manifests and lockfiles.
 

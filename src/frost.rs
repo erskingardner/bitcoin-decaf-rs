@@ -278,6 +278,7 @@ impl<'a> Session<'a> {
         let message = *hash::hash::<64>(b"FROST-Decaf448/v1/message", &[msg]);
         let pk = public.verifying_key();
         let mut signers = Vec::with_capacity(list.len());
+        let mut nonce_terms = Vec::with_capacity(list.len());
         let mut sum = Point::IDENTITY;
         for (&(id, nonce), weight) in list.iter().zip(lagrange_weights(list)?) {
             let binding = *hash::scalar(
@@ -289,6 +290,7 @@ impl<'a> Session<'a> {
             if bool::from(key.is_identity()) {
                 return Err(Error::InvalidPoint);
             }
+            nonce_terms.push((binding, nonce.second.point));
             signers.push((
                 id,
                 Terms {
@@ -302,9 +304,7 @@ impl<'a> Session<'a> {
                 },
             ));
         }
-        sum = sum.add(&group::sum_products_vartime(&signers, |(_, terms)| {
-            (&terms.binding, &terms.nonce.second.point)
-        }));
+        sum = sum.add(&group::sum_products_vartime(&nonce_terms));
         let r = VerifyingKey::new(&sum).map_err(|_| Error::InvalidNonce)?;
         let challenge = schnorr::challenge(&r.bytes, &pk, msg);
         for (_, terms) in &mut signers {
@@ -343,20 +343,25 @@ impl<'a> Session<'a> {
         self.terms(id)?.verify(partial)
     }
 
-    /// Verify each response in commitment-list order and check the final Schnorr signature.
-    /// A failed response is reported with its participant identifier.
+    /// Batch-check the responses and verify the final Schnorr signature. A failed
+    /// response is reported with the first invalid participant's identifier
+    /// in commitment-list order.
     pub fn aggregate(&self, partials: &[(u16, PartialSignature)]) -> Result<Signature, Error> {
         if partials.len() != self.signers.len() {
             return Err(Error::InvalidCount);
         }
         let mut s = Scalar::ZERO;
+        let mut entries = Vec::with_capacity(partials.len());
         for ((expected, terms), (id, partial)) in self.signers.iter().zip(partials) {
             if id != expected {
+                // Earlier invalid responses take precedence over a later wrong identifier.
+                Terms::verify_individually(&entries)?;
                 return Err(Error::InvalidParticipant);
             }
-            terms.verify(partial)?;
+            entries.push((terms, partial));
             s += partial.0;
         }
+        Terms::verify_batch(&entries)?;
         Signature::checked(&self.r, s, &self.public.verifying_key(), self.msg)
     }
 }
