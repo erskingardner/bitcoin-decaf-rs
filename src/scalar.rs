@@ -56,9 +56,12 @@ pub fn parse(input: &[u8], out: &mut Scalar) -> Result<(), Error> {
 }
 
 pub fn nonzero(k: &Scalar) -> Result<(), Error> {
-    // The integers are compared. `==` on the scalar type is derived, and without the optimizer
+    // Compare the integers. `==` on the scalar type is derived, and without the optimizer
     // it branches on this bit before the bit is marked.
-    let mut zero = k.as_montgomery() == Scalar::ZERO.as_montgomery();
+    let mut zero = bool::from(crypto_bigint::CtEq::ct_eq(
+        k.as_montgomery(),
+        Scalar::ZERO.as_montgomery(),
+    ));
     declassify(Public::ScalarIsZero, &mut zero);
     if zero { Err(Error::ZeroScalar) } else { Ok(()) }
 }
@@ -104,4 +107,22 @@ pub fn negate(k: &mut Scalar) {
 #[cfg(feature = "frost")]
 pub fn from_id(id: u16) -> Scalar {
     Scalar::new(&U448::from_u16(id))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reduce_uses_two_to_the_448_as_radix() {
+        let mut power = Scalar::ONE;
+        for _ in 0..448 {
+            power = Scalar::add(&power, &power);
+        }
+        assert_eq!(Scalar::new(Scalar::ONE.as_montgomery()), power);
+
+        let mut wide = [0; 112];
+        wide[56] = 1;
+        assert_eq!(*reduce(&wide), power);
+    }
 }

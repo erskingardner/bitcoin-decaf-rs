@@ -218,6 +218,63 @@ fn cancelled_nonces_continue_with_the_generator_and_name_their_sender() {
 }
 
 #[test]
+fn cancelling_either_nonce_component_preserves_a_valid_session() {
+    let keys = [3, 3, 9, 17].map(key);
+    let mut ctx = KeyAggContext::new(&keys.each_ref().map(SigningKey::verifying_key)).unwrap();
+    ctx.add_tweak(&scalar(40)).unwrap();
+    for component in 0..2 {
+        let fixture = format!("MuSig2.cancelled_component.{component}");
+        let secret: Vec<_> = (0..3)
+            .map(|i| {
+                ctx.commit(i, &keys[i], MSG, &mut Fixture(10 + i as u8))
+                    .unwrap()
+            })
+            .collect();
+        let mut nonces: Vec<_> = secret.iter().map(SecretNonce::public_nonce).collect();
+        nonces.push(PublicNonce::from_bytes(&vector(&format!("{fixture}.nonce.3"))).unwrap());
+        let session = Session::new(&ctx, &nonces, MSG).unwrap();
+        let mut partials: Vec<_> = secret
+            .into_iter()
+            .enumerate()
+            .map(|(i, nonce)| session.sign(i, &keys[i], nonce).unwrap())
+            .collect();
+        let last = PartialSignature::from_bytes(&vector(&format!("{fixture}.partial.3"))).unwrap();
+        session.verify_partial(3, &last).unwrap();
+        partials.push(last);
+        let signature = session.aggregate(&partials).unwrap();
+        assert_eq!(
+            signature.to_bytes().as_slice(),
+            vector(&format!("{fixture}.signature"))
+        );
+        ctx.verifying_key().verify(MSG, &signature).unwrap();
+    }
+}
+
+#[test]
+fn repeated_first_and_second_distinct_keys() {
+    let mut rng = Fixture(1);
+    for repeated in [5, 7] {
+        let keys = [5, 7, repeated].map(key);
+        let context = KeyAggContext::new(&keys.each_ref().map(SigningKey::verifying_key)).unwrap();
+        let public = context.verifying_key();
+        assert_eq!(
+            public.to_bytes().as_slice(),
+            vector(&format!("MuSig2.repeated.{repeated}.key"))
+        );
+        let secret = [0, 1, 2].map(|i| context.commit(i, &keys[i], MSG, &mut rng).unwrap());
+        let nonces = secret.each_ref().map(SecretNonce::public_nonce);
+        let session = Session::new(&context, &nonces, MSG).unwrap();
+        let partials: Vec<_> = secret
+            .into_iter()
+            .enumerate()
+            .map(|(i, nonce)| session.sign(i, &keys[i], nonce).unwrap())
+            .collect();
+        let signature = session.aggregate(&partials).unwrap();
+        public.verify(MSG, &signature).unwrap();
+    }
+}
+
+#[test]
 fn honest_sessions_of_one_to_eight_signers_yield_valid_signatures() {
     let mut rng = Fixture(1);
     for size in 1..=8 {

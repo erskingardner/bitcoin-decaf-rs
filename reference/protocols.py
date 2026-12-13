@@ -73,7 +73,7 @@ def musig(name, keys, tweak, shown):
         if i in shown:
             record(f"{name}.nonce.{i}", wire(pairs[i]))
 
-    def respond(name, nonces):
+    def respond(name, nonces, shown=shown):
         d, e = (sum(pair[j] for pair in nonces) for j in (0, 1))
         b = hs(suite + "noncecoef", point(d) + point(e) + pk + msg)
         # Nobody can be blamed for an identity nonce yet. Continue with R = G, as BIP 327 does.
@@ -97,6 +97,19 @@ def cancelled(pk, pairs, respond):
     record("MuSig2.cancelled.nonce.3", wire(last))
     r, s = respond("MuSig2.cancelled", pairs[:-1] + [last])
     assert not ref["verify"](pk, msg, r + le(s % L))
+
+
+def partially_cancelled(pk, pairs, respond):
+    sums = [sum(pair[j] for pair in pairs[:-1]) for j in (0, 1)]
+    for j in (0, 1):
+        name = f"MuSig2.cancelled_component.{j}"
+        last = list(pairs[-1])
+        last[j] = -sums[j]
+        assert (sums[1 - j] + last[1 - j]) % L != 0
+        record(f"{name}.nonce.3", wire(last))
+        r, s = respond(name, pairs[:-1] + [last], [3])
+        assert r != point(1)
+        finish(name, r, s, pk)
 
 
 def frost(name, n, coeff, dealt, subset):
@@ -143,6 +156,7 @@ def arithmetic():
     a, b = L - 23, 2**445 + 12345
     public = sorted([point(a), point(b)])
     record("ecdh", h("ECDH-Decaf448/v1", point(a * b) + b"".join(public), 64))
+    record("ecdh.self", h("ECDH-Decaf448/v1", point(a * a) + point(a) * 2, 64))
     record("ecdh.a", le(a))
     record("ecdh.b", le(b))
 
@@ -173,13 +187,17 @@ def batch():
 
 
 # Includes duplicates and a second distinct key that isn't in slot one.
-cancelled(*musig("MuSig2", [3, 3, 9, 17], 11 + 29, range(4)))
+musig_fixture = musig("MuSig2", [3, 3, 9, 17], 11 + 29, range(4))
+cancelled(*musig_fixture)
+partially_cancelled(*musig_fixture)
 # No tweak and 258 slots, so the last two need a second index byte. Three copies of the first
 # key precede the second distinct one, which then recurs.
 musig("MuSig2.wide", [5, 5, 5, 7, 11, 7] * 43, 0, [257])
 # No key differs from the first, so no coefficient is one. That holds for a lone signer too.
 for count in (1, 3):
     record(f"MuSig2.equal.{count}.key", point(keyagg([5] * count)[2]))
+for repeated in (5, 7):
+    record(f"MuSig2.repeated.{repeated}.key", point(keyagg([5, 7, repeated])[2]))
 frost("FROST", 5, [23] + [int.from_bytes(stream(i, 112), "little") % L for i in (31, 143)],
       range(1, 6), [1, 3, 5])
 # Threshold two with three signers. The count and two identifiers need a second byte.

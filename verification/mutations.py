@@ -24,7 +24,7 @@ cases = [
     ("multiparty", "self.public != terms.nonce", "self.public.second != terms.nonce.second", "musig2", "rejects_wrong_key_nonce_message_slot_and_tweak"),
     ("musig2", "self.keys.check(index, key)?;", "", "musig2", "rejects_wrong_key_nonce_message_slot_and_tweak"),
     ("musig2", "(index as u64).to_le_bytes()", "(index as u8 as u64).to_le_bytes()", "musig2", "python_transcript_with_258_slots_and_no_tweak"),
-    ("musig2", "self.public = self.public.add_tweak(input)?;\n        self.tweak += tweak;", "self.tweak += tweak;\n        self.public = self.public.add_tweak(input)?;", "lib", "musig2::tests::failed_tweak_leaves_the_context_unchanged"),
+    ("musig2", "self.public = self.public.add_tweak_scalar(&tweak)?;\n        self.tweak += tweak;", "self.tweak += tweak;\n        self.public = self.public.add_tweak_scalar(&tweak)?;", "lib", "musig2::tests::failed_tweak_leaves_the_context_unchanged"),
     ("musig2", "nonces.len() != keys.keys.len()", "nonces.len() < keys.keys.len()", "musig2", "session_takes_exactly_one_nonce_pair_per_key"),
     ("musig2", "r = group::generator();", "r = group::generator().double();", "musig2", "cancelled_nonces_continue_with_the_generator_and_name_their_sender"),
     ("frost", "let x = from_id(id);\n    let mut numerator", "let x = from_id(id & 255);\n    let mut numerator", "frost", "sparse_multibyte_identifiers"),

@@ -21,7 +21,11 @@ fn select(row: &[Affine; 8], digit: i8) -> Affine {
     for (j, entry) in row.iter().enumerate() {
         out.conditional_assign(entry, abs.ct_eq(&((j + 1) as u8)));
     }
-    Affine::conditional_select(&out, &out.neg(), neg)
+    let mut negated = out.neg();
+    let selected = Affine::conditional_select(&out, &negated, neg);
+    out.zeroize();
+    negated.zeroize();
+    selected
 }
 
 /// Digit 8w+r contributes to accumulator r. Combine by Horner's rule.
@@ -35,7 +39,9 @@ pub fn mul_base(k: &Scalar) -> Zeroizing<Point> {
     crate::recoding::radix16(&secret_bytes(k), &mut digits);
     let mut acc = Zeroizing::new([Point::IDENTITY; 8]);
     for (i, &d) in digits.iter().enumerate() {
-        let mut next = acc[i % 8].add_affine(&select(&COMB[i / 8], d));
+        let mut selected = select(&COMB[i / 8], d);
+        let mut next = acc[i % 8].add_affine(&selected);
+        selected.zeroize();
         acc[i % 8] = next;
         next.zeroize();
     }

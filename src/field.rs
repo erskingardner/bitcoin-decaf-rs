@@ -225,6 +225,19 @@ mod tests {
     }
 
     #[test]
+    fn sqrt_ratio_m1_zero_inputs() {
+        for (u, v, was_square) in [
+            (Fe::ZERO, Fe::ZERO, true),
+            (Fe::ZERO, Fe::ONE, true),
+            (Fe::ONE, Fe::ZERO, false),
+        ] {
+            let (ok, r) = Fe::sqrt_ratio_m1(&u, &v);
+            assert_eq!(bool::from(ok), was_square);
+            assert!(bool::from(r.is_zero()));
+        }
+    }
+
+    #[test]
     fn canonical_decoding() {
         let mut p = [0xffu8; 56];
         p[28] = 0xfe;
