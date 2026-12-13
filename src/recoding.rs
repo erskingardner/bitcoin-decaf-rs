@@ -13,19 +13,34 @@ pub(crate) fn radix16(encoding: &[u8; 56], d: &mut [i8; 112]) {
     }
 }
 
-/// One variable-time step at bit `i` of a scalar that `group::wnaf` recodes. Returns digit,
-/// carry and bit count.
+/// Leave a zero byte for the carry at bit 224 and another for the window read.
 #[inline]
-pub(crate) fn wnaf_step(encoding: &[u8; 56], i: usize, carry: i8) -> (i8, i8, usize) {
-    const WIDTH: u32 = 5;
-    // The scalar reads as zero past its last byte.
-    let high = encoding.get(i / 8 + 1).copied().unwrap_or(0);
-    let window = u16::from_le_bytes([encoding[i / 8], high]) >> (i % 8);
-    let digit = (window & ((1 << WIDTH) - 1)) as i8 + carry;
-    if digit & 1 == 0 {
+pub(crate) fn pad_half(encoding: &[u8; 28]) -> [u8; 30] {
+    let mut padded = [0; 30];
+    padded[..28].copy_from_slice(encoding);
+    padded
+}
+
+/// One variable-time width-4 step at bit `i`. Returns the signed digit, carry and bit count.
+/// The byte containing `i` must exist. A missing next byte reads as zero.
+#[inline]
+pub(crate) fn wnaf_step<const N: usize>(
+    encoding: &[u8; N],
+    i: usize,
+    carry: i8,
+) -> (i8, i8, usize) {
+    let byte = i / 8;
+    let shift = i % 8;
+    let low = encoding[byte];
+    let sum = ((low >> shift) as i8).wrapping_add(carry);
+    if sum & 1 == 0 {
         (0, carry, 1)
     } else {
-        let next = i8::from(digit >= 1 << (WIDTH - 1));
-        (digit - (next << WIDTH), next, WIDTH as usize)
+        // Only a nonzero digit consumes any bits from the next byte.
+        let high = encoding.get(byte + 1).copied().unwrap_or(0);
+        let upper = (u16::from(high) << (8 - shift)) as i8;
+        let digit = sum.wrapping_add(upper) & 15;
+        let next = (digit + 8) >> 4;
+        (digit - (next << 4), next, 4)
     }
 }

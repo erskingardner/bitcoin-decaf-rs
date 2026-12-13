@@ -169,6 +169,30 @@ fn two_of_two_signing_and_share_bounds() {
 }
 
 #[test]
+fn seventeen_of_twenty_signing() {
+    let mut rng = Fixture(13);
+    let (package, shares) = deal(&key(7), 17, 20, &mut rng).unwrap();
+    let signers = &shares[3..];
+    let nonces: Vec<_> = signers
+        .iter()
+        .map(|share| share.commit(MSG, &mut rng).unwrap())
+        .collect();
+    let commitments: Vec<_> = signers
+        .iter()
+        .zip(&nonces)
+        .map(|(share, nonce)| (share.identifier(), nonce.public_nonce()))
+        .collect();
+    let session = Session::new(&package, &commitments, MSG).unwrap();
+    let partials: Vec<_> = signers
+        .iter()
+        .zip(nonces)
+        .map(|(share, nonce)| (share.identifier(), session.sign(share, nonce).unwrap()))
+        .collect();
+    let signature = session.aggregate(&partials).unwrap();
+    package.verifying_key().verify(MSG, &signature).unwrap();
+}
+
+#[test]
 fn every_subset_for_two_through_five_of_five() {
     for threshold in 2..=5 {
         let (package, shares) = deal(&key(7), threshold, 5, &mut Fixture(13)).unwrap();

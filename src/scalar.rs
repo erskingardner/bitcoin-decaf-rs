@@ -19,6 +19,14 @@ const_monty_params!(
 pub type Scalar = ConstMontyForm<Order, { U448::LIMBS }>;
 pub(crate) type HalfScalar = [u8; 28];
 
+// Montgomery ONE stores R = 2^448 mod l on both limb widths.
+const _: () = assert!(matches!(
+    Scalar::ONE.as_montgomery().cmp_vartime(&U448::from_be_hex(
+        "000000000000000000000000000000000000000000000000000000020cd77058eec492d944a725bf7a4cf635c8e9c2ab721cf5b5529eec34"
+    )),
+    core::cmp::Ordering::Equal
+));
+
 /// The encoding of a public scalar.
 pub fn bytes(k: &Scalar) -> [u8; 56] {
     *secret_bytes(k)

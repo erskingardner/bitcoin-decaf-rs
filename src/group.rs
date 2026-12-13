@@ -156,9 +156,7 @@ fn wnaf(k: &Scalar, out: &mut Wnaf) {
 // one bit. Nonzero digits are at least four bits apart, so the codes never overlap.
 #[inline(never)]
 fn wnaf_half(k: &HalfScalar, out: &mut HalfWnaf) {
-    let mut encoding = [0; 56];
-    encoding[..28].copy_from_slice(k);
-    for_each_wnaf_digit(&encoding, HALF_NAF_LEN, |i, low| {
+    for_each_wnaf_digit(&crate::recoding::pad_half(k), HALF_NAF_LEN, |i, low| {
         let word = u16::from(8 | (low >> 1)) << (i % 8);
         out[i / 8] |= word as u8;
         if i % 8 > 4 {
@@ -182,22 +180,20 @@ fn wnaf_half_digit(digits: &HalfWnaf, bit: usize, end: &mut usize) -> i8 {
 }
 
 #[inline(always)]
-fn for_each_wnaf_digit(encoding: &[u8; 56], len: usize, mut emit: impl FnMut(usize, u8)) {
+fn for_each_wnaf_digit<const N: usize>(
+    encoding: &[u8; N],
+    len: usize,
+    mut emit: impl FnMut(usize, u8),
+) {
     let mut i = 0;
     let mut carry = 0;
     while i < len {
         let (digit, next, bits) = crate::recoding::wnaf_step(encoding, i, carry);
-        if bits == 1 {
-            carry = next;
-            i += 1;
-        } else {
-            // The low four bits are unchanged by signed width-5 recoding.
-            // Balance that nibble and advance four bits with its own carry.
-            let low = digit & 15;
-            carry = (low + 8) >> 4;
-            emit(i, low as u8);
-            i += 4;
+        if bits == 4 {
+            emit(i, (digit & 15) as u8);
         }
+        carry = next;
+        i += bits;
     }
 }
 
@@ -861,14 +857,17 @@ mod tests {
         crate::scalar::parse(&high, &mut high_scalar).unwrap();
         let g = generator();
         let mut terms = [(Scalar::ZERO, Point::IDENTITY); 32];
-        terms[..5].copy_from_slice(&[
+        terms[..8].copy_from_slice(&[
             (high_scalar, g),
             (high_scalar, g.neg()),
             (Scalar::ONE, g.double()),
             (-Scalar::ONE, g.double()),
             (Scalar::ZERO, g),
+            (Scalar::new(&U448::from_u8(0x88)), g.double()),
+            (Scalar::new(&U448::from_u8(0x78)), g.double().neg()),
+            (Scalar::new(&U448::from_u8(0x77)), g),
         ]);
-        for (i, term) in terms.iter_mut().enumerate().skip(5) {
+        for (i, term) in terms.iter_mut().enumerate().skip(8) {
             *term = (
                 *hash::scalar(b"Pippenger test", &[&[i as u8]]),
                 g.double_n(i as u32),

@@ -1,6 +1,7 @@
 """Connect Rust constants to integer identities, ECPP and PARI/GP curve checks."""
 from pathlib import Path
 import re
+import runpy
 import subprocess
 
 root = Path(__file__).resolve().parents[1]
@@ -26,6 +27,8 @@ def le(s):
 
 scalar = (src / "scalar.rs").read_text()
 require(int(capture(r'Order,\s*U448,\s*"([0-9a-f]{112})"', scalar), 16) == order, "scalar order")
+radix = capture(r'Scalar::ONE\.as_montgomery\(\)\.cmp_vartime\(&U448::from_be_hex\(\s*"([0-9a-f]{112})"', scalar)
+require(int(radix, 16) == 2**448 % order, "scalar Montgomery radix")
 require(65535 < order < 2**446, "identifier injection and recoding bound")
 point = (src / "point.rs").read_text()
 
@@ -67,8 +70,12 @@ require(powers[None] == (p-3)//4, "inverse square-root exponent")
 # Edwards -> Montgomery (U,V) -> short a1=a3=a6=0 Weierstrass (B U,B² V).
 # A representative may differ by 2-torsion. Doubling removes that ambiguity.
 table = (src / "table.rs").read_text()
-x, y = map(le, re.findall(r'Affine::from_xy\("([0-9a-f]+)", "([0-9a-f]+)"\)', table)[0])
+x, y = map(le, capture(r'\bstatic COMB:[^\n]+?= \[\s*\[\s*Affine::from_xy\('
+                       r'"([0-9a-f]{112})", "([0-9a-f]{112})"\)', table))
 require(x < p and y < p and (x*x+y*y-1-d*x*x*y*y) % p == 0, "table generator")
+decaf_encode = runpy.run_path(str(root / "reference" / "decaf448_schnorr.py"))["encode"]
+require(decaf_encode((x, y)) == bytes.fromhex("66" * 28 + "33" * 28),
+        "RFC 9496 canonical generator encoding")
 gp = f"""
 p={p}; l={order}; d=Mod({d},p); x=Mod({x},p); y=Mod({y},p);
 check(ok)=if(!ok,quit(1));
@@ -82,4 +89,5 @@ print("decaf-parameters-ok")
 check = subprocess.run(["gp", "-fq", "-s", "256M"], input=gp, text=True, capture_output=True,
                        timeout=240, check=True)
 require(not check.stderr and check.stdout.strip() == "decaf-parameters-ok", check.stderr or check.stdout)
-print("Verified Rust parameters, exponent chain, ECPP for p and l, order of 2G and cardinality 4l")
+print("Verified Rust parameters, Montgomery radix, RFC generator encoding, exponent chain, "
+      "ECPP for p and l, order of 2G and cardinality 4l")

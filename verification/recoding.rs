@@ -24,7 +24,7 @@ fn fixed_base_digits() {
         let nibble = (k[i / 2] >> ((i % 2) * 4)) & 15;
         let delta = i16::from(nibble) + carry - i16::from(digits[i]);
         assert!(delta == 0 || delta == 16);
-        carry = delta / 16;
+        carry = i16::from(delta == 16);
     }
     assert!(carry == 0);
     for digit in digits {
@@ -33,38 +33,61 @@ fn fixed_base_digits() {
     kani::cover!(digits[0] == -8 && digits[111] == 4);
 }
 
-// One step of the width-five recoder from any state its loop can reach. The
-// loop stores the digit at bit i, keeps the carry and advances by the count.
-#[kani::proof]
-#[kani::unwind(6)]
-fn public_step() {
-    let k = scalar();
-    let i: usize = kani::any();
-    let carry: i8 = kani::any();
-    kani::assume(i < 448);
+// One width-4 step from any state the production loop can reach. Its caller
+// stores the digit at bit i, keeps the carry and advances by the count.
+fn check_public_step<const N: usize, const M: usize>(
+    k: &[u8; N],
+    encoding: &[u8; M],
+    i: usize,
+    carry: i8,
+    end: usize,
+) -> (i8, i8) {
     kani::assume(carry == 0 || carry == 1);
-    let (digit, next, bits) = recoding::wnaf_step(&k, i, carry);
+    let (digit, next, bits) = recoding::wnaf_step(encoding, i, carry);
     // The carry stays a bit, as assumed of the state this step starts from.
     // The step that ends the loop leaves no carry.
     assert!(next == 0 || next == 1);
-    if i + bits >= 448 {
+    if i + bits >= end {
         assert!(next == 0);
     }
     if digit == 0 {
         assert!(bits == 1);
     } else {
-        assert!(bits == 5 && digit & 1 != 0);
-        assert!(digit.unsigned_abs() / 2 < 8);
+        assert!(bits == 4 && digit & 1 != 0);
+        assert!(digit.unsigned_abs() <= 7);
     }
     // The bits consumed, read here from the scalar itself, plus the incoming
     // carry equal the digit plus the outgoing carry at the next position.
-    let mut delta = i32::from(carry) - i32::from(digit);
+    let mut delta = i16::from(carry) - i16::from(digit);
     for b in 0..bits {
-        if i + b < 448 {
-            delta += i32::from((k[(i + b) / 8] >> ((i + b) % 8)) & 1) << b;
+        if i + b < 8 * N {
+            delta += i16::from((k[(i + b) / 8] >> ((i + b) % 8)) & 1) << b;
         }
     }
-    assert!(delta == i32::from(next) << bits);
+    assert!(delta == i16::from(next) << bits);
+    (digit, next)
+}
+
+#[kani::proof]
+#[kani::unwind(5)]
+fn public_full_step() {
+    let k = scalar();
+    let i: usize = kani::any();
+    let carry: i8 = kani::any();
+    kani::assume(i < 448);
+    let (digit, _) = check_public_step(&k, &k, i, carry, 448);
     kani::cover!(i == 447 && carry == 1 && digit == 1);
-    kani::cover!(digit == -15 && bits == 5);
+    kani::cover!(digit == -7);
+}
+
+#[kani::proof]
+#[kani::unwind(5)]
+fn public_half_step() {
+    let k: [u8; 28] = kani::any();
+    let i: usize = kani::any();
+    let carry: i8 = kani::any();
+    kani::assume(i < 225);
+    let (digit, next) = check_public_step(&k, &recoding::pad_half(&k), i, carry, 225);
+    kani::cover!(i == 220 && digit == -1 && next == 1);
+    kani::cover!(i == 224 && carry == 1 && digit == 1 && next == 0);
 }
