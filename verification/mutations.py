@@ -35,7 +35,13 @@ cases = [
     ("frost", "&commitments, &id_bytes(id)", "&commitments, &id_bytes(id & 255)", "frost", "python_transcript_with_two_byte_count_and_identifiers"),
     ("frost", "h.update(&id_bytes(*id))", "h.update(&id_bytes(*id & 255))", "frost", "python_transcript_with_two_byte_count_and_identifiers"),
     ("frost", "n.to_le_bytes()", "(n & 255).to_le_bytes()", "frost", "python_transcript_with_two_byte_count_and_identifiers"),
+    ("keys", "if bool::from(point.is_identity()) {\n            return Err(Error::InvalidPoint);\n        }\n        Ok(Self { point, bytes })", "Ok(Self { point, bytes })", "schnorr", "strict_wire_boundaries_and_signature_mutations"),
+    ("keys", "keys.sort_unstable();", "keys.sort_unstable_by(|a, b| b.cmp(a));", "schnorr", "python_arithmetic"),
     ("scalar", "input.try_into()", "input.get(..56).unwrap_or(input).try_into()", "schnorr", "strict_wire_boundaries_and_signature_mutations"),
+    ("scalar", "if zero { Err(Error::ZeroScalar) } else { Ok(()) }", "Ok(())", "schnorr", "strict_wire_boundaries_and_signature_mutations"),
+    ("group", "verify_nonzero_challenge(s, e, p, r)", "verify_nonzero_challenge(s, &-*e, p, r)", "lib", "group::tests::half_size_verification_matches_full_strauss_on_edges_and_random_cases"),
+    ("group", "for r in (0..7).rev()", "for r in (1..7).rev()", "lib", "group::tests::three_multiplication_paths_agree"),
+    ("hash", "0x87, 0x41, 0x69", "0x86, 0x41, 0x69", "lib", "hash::precomputed_tag_prefixes_match_shake256"),
     ("field", "bool::from(fe.encode().ct_eq(b)).then_some(fe)", "Some(fe)", "schnorr", "strict_wire_boundaries_and_signature_mutations"),
     ("point", "self.x.mul(&other.y).ct_eq(&self.y.mul(&other.x))", "self.x.mul(&other.y).square().ct_eq(&self.y.mul(&other.x).square())", "lib", "point::tests::equality_tells_a_point_from_its_negation"),
 ]

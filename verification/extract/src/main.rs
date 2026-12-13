@@ -217,8 +217,8 @@ fn main() {
     let dir = env::args().nth(1).unwrap();
     let src = Path::new(&dir);
     let fe = methods(&src.join("field.rs"));
-    guards::check(&fe);
     let point = methods(&src.join("point.rs"));
+    guards::check(&fe, &point);
     println!("{}", include_str!("header.lean").trim_end());
     emit(
         &fe,
