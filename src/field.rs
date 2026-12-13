@@ -273,6 +273,24 @@ mod tests {
     }
 
     #[test]
+    fn ct_eq_handles_unreduced_and_distinct_values() {
+        let mut p_bytes = [0xffu8; 56];
+        p_bytes[28] = 0xfe;
+        let unreduced_zero = Fe::from_bytes_unchecked(&p_bytes);
+        let p_minus_1 = Fe::ZERO.sub(&Fe::ONE);
+
+        for x in [Fe::ZERO, Fe::ONE, p_minus_1, Fe::from_u64(123_456_789)] {
+            assert!(bool::from(x.ct_eq(&x)));
+            assert!(bool::from(x.ct_eq(&x.neg().neg())));
+            assert!(bool::from(x.ct_eq(&x.add(&unreduced_zero))));
+            assert!(!bool::from(x.ct_eq(&x.add(&Fe::ONE))));
+            assert_eq!(bool::from(x.ct_eq(&Fe::ZERO)), bool::from(x.is_zero()));
+        }
+        assert!(bool::from(unreduced_zero.ct_eq(&Fe::ZERO)));
+        assert!(bool::from(Fe::ZERO.ct_eq(&unreduced_zero)));
+    }
+
+    #[test]
     fn zeroize_clears_every_limb() {
         let mut x = Fe::from_bytes_unchecked(&[0xa5; 56]);
         assert!(x.0.0.iter().all(|&limb| limb != 0));
