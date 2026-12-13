@@ -12,6 +12,8 @@ use shake::Update;
 use zeroize::{ZeroizeOnDrop, Zeroizing};
 
 const PARTIAL_BATCH: &[u8] = b"Decaf448-Multiparty/v1/partialbatch";
+const PARTIAL_BATCH_COEFFICIENT: &[u8] = b"Decaf448-Multiparty/v1/partialbatchcoef";
+const PARTIAL_BATCH_THRESHOLD: usize = 7;
 
 /// Two public, non-identity commitments from round one.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -167,7 +169,7 @@ impl Terms {
     }
 
     pub(crate) fn verify_batch(entries: &[(&Self, &PartialSignature)]) -> Result<(), Error> {
-        if entries.len() > 1 && partial_batch_equation(entries) {
+        if entries.len() >= PARTIAL_BATCH_THRESHOLD && partial_batch_equation(entries) {
             return Ok(());
         }
         Self::verify_individually(entries)
@@ -202,7 +204,10 @@ fn partial_batch_equation(entries: &[(&Terms, &PartialSignature)]) -> bool {
         let r = if i == 0 {
             Scalar::ONE
         } else {
-            let r = *hash::scalar(PARTIAL_BATCH, &[&digest, &(i as u64).to_le_bytes()]);
+            let r = *hash::scalar(
+                PARTIAL_BATCH_COEFFICIENT,
+                &[&digest, &(i as u64).to_le_bytes()],
+            );
             if r == Scalar::ZERO {
                 return false;
             }
@@ -254,6 +259,23 @@ mod tests {
         assert_eq!(
             Terms::verify_batch(&[(&second, &minus)]),
             Err(Error::InvalidPartial(91))
+        );
+        let group: [Terms; PARTIAL_BATCH_THRESHOLD] = core::array::from_fn(|i| Terms {
+            signer: 100 + i,
+            key: g.point,
+            nonce,
+            binding: Scalar::ONE,
+            weight: Scalar::ONE,
+        });
+        let valid_batch: Vec<_> = group.iter().map(|t| (t, &valid)).collect();
+        assert_eq!(Terms::verify_batch(&valid_batch), Ok(()));
+        let mut bad_batch = valid_batch;
+        bad_batch[2].1 = &plus;
+        bad_batch[5].1 = &minus;
+        assert!(!partial_batch_equation(&bad_batch));
+        assert_eq!(
+            Terms::verify_batch(&bad_batch),
+            Err(Error::InvalidPartial(102))
         );
     }
 
