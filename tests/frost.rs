@@ -483,7 +483,7 @@ fn sign_checked_matches_sign() {
 }
 
 #[test]
-fn late_identifier_mismatch_batches_earlier_partials_with_same_precedence() {
+fn late_identifier_mismatch_preserves_precedence_across_batch_threshold() {
     let (pkg, shares) = deal(&key(23), 8, 8, &mut Fixture(50)).unwrap();
     assert_eq!(pkg, pkg.clone());
     assert_ne!(

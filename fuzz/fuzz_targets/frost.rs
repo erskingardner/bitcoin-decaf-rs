@@ -7,14 +7,18 @@ use bitcoin_decaf_fuzz::rng;
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|input: &[u8]| {
-    let [size, threshold, mask, mode, msg @ ..] = input else {
+    let [size, threshold, mask, mode, payload @ ..] = input else {
         return;
     };
     let mut random = rng(input);
     // Range 2..=8 fits the 8-bit participant mask and reaches PARTIAL_BATCH_THRESHOLD (7).
     let n = 2 + u16::from((size & 0x7f) % 7);
     let t = 2 + u16::from(*threshold) % (n - 1);
-    let extra: &[u8] = if size & 0x80 != 0 { msg } else { &[] };
+    let (extra, msg): (&[u8], &[u8]) = if size & 0x80 != 0 {
+        payload.split_at(usize::from(*mode) % (payload.len() + 1))
+    } else {
+        (&[], payload)
+    };
     let key = SigningKey::generate(&mut random).unwrap();
     // The dealer draws 112 bytes for each of its t - 1 <= 7 random coefficients.
     let dealer: [u8; 7 * 112] = random.peek();
@@ -79,9 +83,21 @@ fuzz_target!(|input: &[u8]| {
         )
     );
     key.verifying_key().verify(msg, &sig).unwrap();
+    let last = parts.len() - 1;
+    let last_id = parts[last].0;
+    parts[last].0 = last_id.wrapping_add(1);
+    assert_eq!(session.aggregate(&parts), Err(Error::InvalidParticipant));
+    parts[last].0 = last_id;
     parts[slot].1 = parts[next].1;
     assert_eq!(
         session.aggregate(&parts),
         Err(Error::InvalidPartial(usize::from(parts[slot].0)))
     );
+    if slot < last {
+        parts[last].0 = last_id.wrapping_add(1);
+        assert_eq!(
+            session.aggregate(&parts),
+            Err(Error::InvalidPartial(usize::from(parts[slot].0)))
+        );
+    }
 });
