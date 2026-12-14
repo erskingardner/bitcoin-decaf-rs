@@ -226,11 +226,23 @@ pub fn frost(
     signers: &[(u16, [u8; 64])],
     message: &[u8],
 ) -> ([u8; 64], [u8; 112]) {
+    frost_with_extra(secret, dealer, n, signers, &[], message)
+}
+
+/// FROST oracle from dealer seeds with optional auxiliary nonce salt.
+pub fn frost_with_extra(
+    secret: &[u8; 56],
+    dealer: &[[u8; 112]],
+    n: u16,
+    signers: &[(u16, [u8; 64])],
+    extra: &[u8],
+    message: &[u8],
+) -> ([u8; 64], [u8; 112]) {
     let mut coefficients = vec![scalar(secret).unwrap()];
     for seed in dealer {
         coefficients.push(hash_to_scalar("Decaf448-Scalar/v1/random", &[seed]));
     }
-    frost_from_coefficients(&coefficients, n, signers, &[], message)
+    frost_from_coefficients(&coefficients, n, signers, extra, message)
 }
 
 /// FROST oracle from explicit polynomial coefficients and optional auxiliary nonce salt.

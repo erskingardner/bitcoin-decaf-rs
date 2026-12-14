@@ -181,4 +181,22 @@ pub fn check(fe: &Methods, point: &Methods) {
             dt: self.dt.neg(),
         }
     });
+    require_body!(point, "Cached.IDENTITY", (), {
+        Self {
+            x: Fe::ZERO,
+            y: Fe::ONE,
+            xpy: Fe::ONE,
+            dt: Fe::ZERO,
+            z: Fe::ONE,
+        }
+    });
+    require_body!(point, "Cached.neg", (&self), {
+        Self {
+            x: self.x.neg(),
+            y: self.y,
+            xpy: self.y.sub(&self.x),
+            dt: self.dt.neg(),
+            z: self.z,
+        }
+    });
 }

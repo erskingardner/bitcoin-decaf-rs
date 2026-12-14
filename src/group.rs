@@ -81,8 +81,10 @@ pub fn mul_base(k: &Scalar) -> Zeroizing<Point> {
     let mut sum = Zeroizing::new(acc[7]);
     for r in (0..7).rev() {
         let mut shifted = sum.double_n(4);
-        let mut next = shifted.add(&acc[r]);
+        let mut cached = acc[r].cached();
+        let mut next = shifted.add_cached(&cached);
         *sum = next;
+        cached.zeroize();
         shifted.zeroize();
         next.zeroize();
     }
@@ -862,7 +864,6 @@ mod tests {
                     .encode(),
                 Point::IDENTITY.encode()
             );
-            #[cfg(feature = "musig2")]
             assert_eq!(mul_vartime(k, p).encode(), kp.encode());
         }
     }

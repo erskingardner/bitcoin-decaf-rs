@@ -159,6 +159,7 @@ pub(crate) struct Terms {
     /// What a failed check reports: the key-list slot in MuSig2, the identifier in FROST.
     pub signer: usize,
     pub key: Point,
+    pub key_bytes: Option<[u8; 56]>,
     pub nonce: PublicNonce,
     pub binding: Scalar,
     pub weight: Scalar,
@@ -204,7 +205,15 @@ fn partial_batch_digest(entries: &[(&Terms, &PartialSignature)]) -> [u8; 64] {
         transcript.update(&(terms.signer as u64).to_le_bytes());
         transcript.update(&partial.to_bytes());
         transcript.update(&terms.nonce.to_bytes());
-        transcript.update(&terms.key.encode());
+        let encoded;
+        let key_bytes = match &terms.key_bytes {
+            Some(bytes) => bytes,
+            None => {
+                encoded = terms.key.encode();
+                &encoded
+            }
+        };
+        transcript.update(key_bytes);
         transcript.update(&scalar::bytes(&terms.binding));
         transcript.update(&scalar::bytes(&terms.weight));
     }
@@ -260,6 +269,7 @@ mod tests {
         let [first, second] = [17, 91].map(|signer| Terms {
             signer,
             key: g.point,
+            key_bytes: Some(g.bytes),
             nonce,
             binding: Scalar::ONE,
             weight: Scalar::ONE,
@@ -283,6 +293,7 @@ mod tests {
         let group: [Terms; PARTIAL_BATCH_THRESHOLD] = core::array::from_fn(|i| Terms {
             signer: 100 + i,
             key: g.point,
+            key_bytes: None,
             nonce,
             binding: Scalar::ONE,
             weight: Scalar::ONE,
@@ -306,9 +317,18 @@ mod tests {
             first: g,
             second: g,
         };
-        let [first, second] = [17, 91].map(|signer| Terms {
+        let [first_cached, second_cached] = [17, 91].map(|signer| Terms {
             signer,
             key: g.point,
+            key_bytes: Some(g.bytes),
+            nonce,
+            binding: Scalar::ONE,
+            weight: Scalar::ONE,
+        });
+        let [first_computed, second_computed] = [17, 91].map(|signer| Terms {
+            signer,
+            key: g.point,
+            key_bytes: None,
             nonce,
             binding: Scalar::ONE,
             weight: Scalar::ONE,
@@ -316,10 +336,12 @@ mod tests {
         let z = Scalar::ONE + Scalar::ONE + Scalar::ONE;
         let valid = PartialSignature(z);
         let altered = PartialSignature(z + Scalar::ONE);
-        let good = [(&first, &valid), (&second, &valid)];
-        let changed = [(&first, &altered), (&second, &valid)];
+        let good = [(&first_cached, &valid), (&second_cached, &valid)];
+        let good_computed = [(&first_computed, &valid), (&second_computed, &valid)];
+        let changed = [(&first_cached, &altered), (&second_cached, &valid)];
 
         let digest = partial_batch_digest(&good);
+        assert_eq!(digest, partial_batch_digest(&good_computed));
         let mut expected = hash::tagged(PARTIAL_BATCH);
         expected.update(&2u64.to_le_bytes());
         for (terms, partial) in good {
@@ -352,6 +374,7 @@ mod tests {
         let terms = Terms {
             signer: 3,
             key: g.point,
+            key_bytes: Some(g.bytes),
             nonce,
             binding: Scalar::ONE,
             weight: Scalar::ONE,

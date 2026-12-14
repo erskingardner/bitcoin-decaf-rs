@@ -147,7 +147,9 @@ impl VerifyingKey {
     }
 
     pub(crate) fn add_tweak_scalar(&self, k: &Scalar) -> Result<Self, Error> {
-        let mut sum = self.point.add(&group::mul_base(k));
+        let mut cached = group::mul_base(k).cached();
+        let mut sum = self.point.add_cached(&cached);
+        cached.zeroize();
         let public = Self::new(&sum);
         sum.zeroize();
         public

@@ -18,7 +18,10 @@ BRANCH_PATTERNS = {
         r"(?:\.w|\.n)?|cbz|cbnz)\b"
     ),
     "aarch64": r"\t(b\.\w+|cbz|cbnz|tbz|tbnz)\b",
-    "x86_64": r"\t(j(?:e|ne|z|nz|g|ge|l|le|a|ae|b|be|s|ns|o|no|p|np|c|nc))\b",
+    "x86_64": (
+        r"\t(j(?:e|ne|z|nz|g|ge|l|le|a|ae|b|be|na|nae|nb|nbe|ng|nge|nl|nle|"
+        r"s|ns|o|no|p|np|pe|po|c|nc|cxz|ecxz|rcxz))\b"
+    ),
 }
 
 # Exact demangled symbol names (with any compiler suffix stripped) that must appear
@@ -28,6 +31,7 @@ BRANCH_PATTERNS = {
 REQUIRED_EXACT_SYMBOLS = (
     "bitcoin_decaf::group::select",
     "bitcoin_decaf::group::select_cached",
+    "bitcoin_decaf::point::Point::encode",
     "bitcoin_decaf::scalar::reduce",
 )
 
@@ -40,11 +44,13 @@ OPTIONAL_SELECT_RE = re.compile(
 SYMBOL_HEADER_RE = re.compile(
     r"^[0-9a-f]+ <(.*?)>:\n(.*?)(?=\n[0-9a-f]+ <|\Z)", re.MULTILINE | re.DOTALL
 )
-SYMBOL_SUFFIX_RE = re.compile(r"(?: \(\.llvm\.[^)]+\)|::h[0-9a-f]{16})$")
+SYMBOL_SUFFIX_RE = re.compile(r"(?: \(\.llvm\.[^)]+\)|::h[0-9a-f]{16})+$")
+INHERENT_METHOD_RE = re.compile(r"^<([^<> ]+)>::")
 
 
 def normalize_symbol(name):
-    return SYMBOL_SUFFIX_RE.sub("", name.strip())
+    name = SYMBOL_SUFFIX_RE.sub("", name.strip().lstrip("_"))
+    return INHERENT_METHOD_RE.sub(r"\1::", name)
 
 
 def find_objdump():
@@ -92,8 +98,10 @@ def self_test():
         "       0: 00055463\tbgez\ta0, 0x8\n"
         "00000010 <bitcoin_decaf::group::select_cached>:\n"
         "      10: 00008067\tret\n"
-        "00000020 <bitcoin_decaf::scalar::reduce>:\n"
+        "00000020 <bitcoin_decaf::point::Point::encode>:\n"
         "      20: 00008067\tret\n"
+        "00000030 <bitcoin_decaf::scalar::reduce>:\n"
+        "      30: 00008067\tret\n"
     )
     _, missing, failures = analyze_disassembly("riscv32imc-unknown-none-elf", bad_alias)
     assert not missing and len(failures) == 1, "negative control missed RISC-V bgez alias"
@@ -102,16 +110,37 @@ def self_test():
     missing_select = (
         "00000010 <bitcoin_decaf::group::select_cached>:\n"
         "      10: 00008067\tret\n"
-        "00000020 <bitcoin_decaf::scalar::reduce>:\n"
+        "00000020 <bitcoin_decaf::point::Point::encode>:\n"
         "      20: 00008067\tret\n"
+        "00000030 <bitcoin_decaf::scalar::reduce>:\n"
+        "      30: 00008067\tret\n"
     )
     _, missing, failures = analyze_disassembly("riscv32imc-unknown-none-elf", missing_select)
     assert missing == ["bitcoin_decaf::group::select"] and not failures, (
         "negative control failed to detect missing group::select"
     )
 
+    # Negative control 3: x86_64 alternate jump mnemonics and repeated symbol suffixes.
+    bad_x86 = (
+        "00000000 <bitcoin_decaf::group::select::h0123456789abcdef (.llvm.1234)>:\n"
+        "       0: c3\tretq\n"
+        "00000010 <bitcoin_decaf::group::select_cached>:\n"
+        "      10: c3\tretq\n"
+        "00000020 <<bitcoin_decaf::point::Point>::encode>:\n"
+        "      20: 76 02\tjna\t0x24\n"
+        "00000030 <bitcoin_decaf::scalar::reduce>:\n"
+        "      30: c3\tretq\n"
+        "00000040 <<bitcoin_decaf::field::Fe as subtle::ConditionallySelectable>::conditional_select::h0123456789abcdef (.llvm.5678)>:\n"
+        "      40: e3 02\tjrcxz\t0x44\n"
+    )
+    checked, missing, failures = analyze_disassembly("x86_64-unknown-linux-gnu", bad_x86)
+    assert checked == 5 and not missing and len(failures) == 2, (
+        "negative control missed x86_64 jump mnemonic or repeated suffix"
+    )
 
-def check_target(objdump, target):
+
+def check_target(objdump, target, feature_args=()):
+    label = f"{target} ({' '.join(feature_args)})" if feature_args else target
     subprocess.run(
         [
             "cargo",
@@ -119,6 +148,7 @@ def check_target(objdump, target):
             "--locked",
             "--release",
             "--no-default-features",
+            *feature_args,
             "--lib",
             "--target",
             target,
@@ -135,20 +165,21 @@ def check_target(objdump, target):
     checked, missing, failures = analyze_disassembly(target, out)
     errors = []
     if failures:
-        errors.append(f"{target}: conditional branches found in constant-time functions:")
+        errors.append(f"{label}: conditional branches found in constant-time functions:")
         for name, branches in failures:
             errors.append(f"  {name}:")
             errors.extend(f"    {branch}" for branch in branches)
     if missing:
-        errors.append(f"{target}: missing expected symbols in disassembly: {missing}")
+        errors.append(f"{label}: missing expected symbols in disassembly: {missing}")
     if errors:
         raise SystemExit("\n".join(errors))
-    print(f"ok: {target} has 0 conditional branches across {checked} constant-time symbols")
+    print(f"ok: {label} has 0 conditional branches across {checked} constant-time symbols")
 
 
 def main():
     self_test()
     targets = sys.argv[1:] or [
+        "x86_64-unknown-linux-gnu",
         "aarch64-unknown-none",
         "thumbv7em-none-eabihf",
         "riscv32imc-unknown-none-elf",
@@ -156,6 +187,7 @@ def main():
     objdump = find_objdump()
     for target in targets:
         check_target(objdump, target)
+        check_target(objdump, target, ("--features", "compact-tables"))
 
 
 if __name__ == "__main__":

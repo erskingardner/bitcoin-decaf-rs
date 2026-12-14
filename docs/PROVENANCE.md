@@ -58,7 +58,7 @@ The WASI runner uses Node with WASI preview 1. The bare-metal checks only compil
 | `sign` | Sign arbitrary messages, compare each signature with the oracle's and check the doubled key. |
 | `musig2` | Exercise duplicate keys, additive tweaks and altered partials. Compare the aggregate key and the signature with the oracle's. |
 | `frost` | Vary the threshold, subset and roster. Check wrong shares, repeated identifiers and bad partials. Compare the package digest and the signature with the oracle's. |
-| `batch` | Compare randomized batches of up to thirteen entries with individual verification across multiple four-item passes. |
+| `batch` | Compare randomized batches of up to 24 entries (under default `alloc` features, spanning Pippenger widths 4 and 5) with individual verification. |
 
 The oracle is a second computation of the [protocol definitions](PROTOCOLS.md) in the [fuzz support library](../fuzz/src/lib.rs). It uses RustCrypto arithmetic and takes only the secrets and the random bytes each party draws, so a library that signs consistently but departs from the definitions no longer passes. It shares the `shake` and `crypto-bigint` crates with the library, as described under Validation: both sides hash with one implementation of SHAKE256, and the scalar arithmetic on both sides comes from one crate.
 

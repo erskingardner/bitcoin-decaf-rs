@@ -166,7 +166,7 @@ def arithmetic():
 
 
 def batch():
-    # Nine entries span three four-entry passes. The responses of entries 1 and 4 are
+    # Nine entries span two eight-entry passes when `alloc` is disabled. The responses of entries 1 and 4 are
     # off by +1 and -1, which would cancel if those entries shared a coefficient.
     suite = "BIP0340-Decaf448/"
     errors = {1: 1, 4: -1}

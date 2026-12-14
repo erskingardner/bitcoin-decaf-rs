@@ -60,6 +60,7 @@ pub fn parse(input: &[u8], out: &mut Scalar) -> Result<(), Error> {
     if canonical {
         Ok(())
     } else {
+        out.zeroize();
         Err(Error::InvalidScalar)
     }
 }
@@ -75,6 +76,7 @@ pub fn nonzero(k: &Scalar) -> Result<(), Error> {
     if zero { Err(Error::ZeroScalar) } else { Ok(()) }
 }
 
+#[inline(never)]
 pub fn reduce(wide: &[u8; 112]) -> Zeroizing<Scalar> {
     // Radix = 2^448 mod l. Montgomery ONE stores that integer on both word sizes.
     const RADIX: Scalar = Scalar::new(Scalar::ONE.as_montgomery());
@@ -259,5 +261,13 @@ mod tests {
             out,
             *hash::scalar(b"Decaf448-Scalar/v1/random", &[&[0; 112]])
         );
+    }
+
+    #[test]
+    fn parse_zeroizes_out_on_noncanonical_input() {
+        let mut out = Scalar::ONE;
+        let noncanonical = [0xff; 56];
+        assert_eq!(parse(&noncanonical, &mut out), Err(Error::InvalidScalar));
+        assert_eq!(out, Scalar::ZERO);
     }
 }

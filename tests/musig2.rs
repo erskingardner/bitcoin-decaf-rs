@@ -423,4 +423,8 @@ fn sign_checked_matches_sign() {
     assert_eq!(p0, p0_checked);
     let sig = session.aggregate(&[p0_checked, p1]).unwrap();
     ctx.verifying_key().verify(MSG, &sig).unwrap();
+    assert_eq!(ctx, ctx.clone());
+    let mut tweaked = ctx.clone();
+    tweaked.add_hashed_tweak(b"diff").unwrap();
+    assert_ne!(ctx, tweaked);
 }

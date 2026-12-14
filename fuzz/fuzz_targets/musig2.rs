@@ -11,7 +11,8 @@ fuzz_target!(|input: &[u8]| {
         return;
     };
     let mut random = rng(input);
-    let count = 2 + usize::from(flags & 3);
+    // Range 2..=9 so sessions reach PARTIAL_BATCH_THRESHOLD (7).
+    let count = 2 + usize::from(flags & 3) + if flags & 128 != 0 { 4 } else { 0 };
     let mut keys: Vec<_> = (0..count)
         .map(|_| SigningKey::generate(&mut random).unwrap())
         .collect();

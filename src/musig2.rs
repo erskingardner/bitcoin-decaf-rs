@@ -16,7 +16,7 @@ use rand_core::TryCryptoRng;
 use shake::Update;
 
 /// Ordered, immutable participant list with an optional cumulative additive tweak.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct KeyAggContext {
     keys: Vec<(VerifyingKey, Scalar)>,
     list_hash: [u8; 64],
@@ -225,6 +225,7 @@ impl<'a> Session<'a> {
         Ok(Terms {
             signer: index,
             key: key.point,
+            key_bytes: Some(key.bytes),
             nonce: self.nonces[index],
             binding: self.binding,
             weight: self.challenge * a,

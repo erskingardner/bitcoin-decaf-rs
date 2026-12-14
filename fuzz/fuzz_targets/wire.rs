@@ -1,5 +1,5 @@
 #![no_main]
-use bitcoin_decaf::{PartialSignature, PublicNonce, Signature, SigningKey, VerifyingKey};
+use bitcoin_decaf::{PartialSignature, PublicNonce, Signature, SigningKey, VerifyingKey, ecdh};
 use bitcoin_decaf_fuzz::{point, scalar, verify};
 use ed448_goldilocks::DecafScalar;
 use libfuzzer_sys::fuzz_target;
@@ -14,11 +14,21 @@ fn parse(input: &[u8]) {
         // Force actual re-encoding instead of relying on the cached bytes.
         assert_eq!(key.negate().negate().to_bytes(), input);
     }
+    let ecdh_pub = ecdh::PublicKey::from_bytes(input);
+    assert_eq!(ecdh_pub.is_ok(), point(input).is_some());
+    if let Ok(pub_key) = ecdh_pub {
+        assert_eq!(pub_key.to_bytes(), input);
+    }
     let secret = SigningKey::from_bytes(input);
     let nonzero = scalar(input).is_some_and(|x| x != DecafScalar::ZERO);
     assert_eq!(secret.is_ok(), nonzero);
     if let Ok(key) = secret {
         assert_eq!(key.to_bytes().as_slice(), input);
+    }
+    let ecdh_sec = ecdh::SecretKey::from_bytes(input);
+    assert_eq!(ecdh_sec.is_ok(), nonzero);
+    if let Ok(sec_key) = ecdh_sec {
+        assert_eq!(sec_key.to_bytes().as_slice(), input);
     }
     let partial = PartialSignature::from_bytes(input);
     assert_eq!(partial.is_ok(), scalar(input).is_some());

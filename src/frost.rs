@@ -20,7 +20,7 @@ use shake::Update;
 use zeroize::{ZeroizeOnDrop, Zeroizing};
 
 /// Public coefficient commitments, in ascending degree order, for a group of n signers.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PublicKeyPackage {
     n: u16,
     coefficients: Vec<VerifyingKey>,
@@ -31,8 +31,13 @@ impl PublicKeyPackage {
     /// Import authenticated commitments. Their count sets the threshold.
     ///
     /// This suite requires every coefficient commitment to be non-identity.
-    /// Import does not test the polynomial: no check of public commitments can
-    /// show that its coefficients are independent and secret. The caller must
+    /// Import does not evaluate verifying shares `1..=n` or test the
+    /// polynomial: no check of public commitments can show that its
+    /// coefficients are independent and secret. Any identity verifying share
+    /// `Y_j = O` publicly reveals `f(j) = 0` and lowers the effective secrecy
+    /// threshold by 1 even if `j` never joins a session; callers importing
+    /// externally provisioned packages with bounded `n` should validate
+    /// [`Self::verifying_share`] for every identifier `1..=n`. The caller must
     /// establish the dealer or external setup's trustworthiness, ensure an
     /// external DKG provides per-participant proofs of knowledge against
     /// rogue-key attacks and commitment/complaint rounds if unbiased group-key
@@ -80,7 +85,9 @@ impl PublicKeyPackage {
     }
 
     /// Evaluate the public polynomial at an identifier to obtain its verification share.
-    /// An identity share is an error: that identifier can never sign.
+    /// An identity share is an error: that identifier can never sign, and any
+    /// identity share in the package publicly reveals `f(id) = 0`, lowering the
+    /// effective secrecy threshold by 1.
     pub fn verifying_share(&self, id: u16) -> Result<VerifyingKey, Error> {
         VerifyingKey::new(&self.evaluate(id)?)
     }
@@ -320,6 +327,7 @@ impl<'a> Session<'a> {
                     // be mistaken for another signer's identifier.
                     signer: usize::from(id),
                     key,
+                    key_bytes: None,
                     nonce,
                     binding,
                     weight,
@@ -401,7 +409,7 @@ impl<'a> Session<'a> {
         for ((expected, terms), (id, partial)) in self.signers.iter().zip(partials) {
             if id != expected {
                 // Earlier invalid responses take precedence over a later wrong identifier.
-                Terms::verify_individually(&entries)?;
+                Terms::verify_batch(&entries)?;
                 return Err(Error::InvalidParticipant);
             }
             entries.push((terms, partial));

@@ -30,7 +30,8 @@ fuzz_target!(|input: &[u8]| {
     let Ok(bad) = Signature::from_bytes(&bad) else {
         return;
     };
-    let count = 1 + usize::from(size % 13);
+    // Up to 24 entries produces up to 25 MSM terms, spanning Pippenger widths 4 and 5.
+    let count = 1 + usize::from(size % 24);
     let (first, second) = (usize::from(*selector) % count, usize::from(*bit) % count);
     // Errors of +x and -y for x and y from 1 to 4. They cancel when the two
     // coefficients are in the ratio y to x: equal ones when x = y, otherwise a
