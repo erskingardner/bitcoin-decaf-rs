@@ -354,7 +354,10 @@ mod tests {
     fn checked_signing_matches_unchecked() {
         let key = SigningKey::from_bytes(&[1; 56]).unwrap();
         let sig = key.sign_with_aux(b"checked", &[3; 32]).unwrap();
-        assert_eq!(sig, key.sign_with_aux_checked(b"checked", &[3; 32]).unwrap());
+        assert_eq!(
+            sig,
+            key.sign_with_aux_checked(b"checked", &[3; 32]).unwrap()
+        );
         assert_eq!(
             key.sign(b"checked", &mut Seed([3; 32])).unwrap(),
             key.sign_checked(b"checked", &mut Seed([3; 32])).unwrap()
