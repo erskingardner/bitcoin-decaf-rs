@@ -25,12 +25,14 @@ pub enum Public {
     PointEncoding,
     /// Validity: whether that encoding decodes to the point it was made from. It always does.
     PointRoundTrip,
-    /// Public: a signature's response, from its release check on. That check is variable time
-    /// and also runs on a response it then rejects. For a signer's own response only a fault
+    /// Public: a signature's response, when released or passed to an explicit
+    /// `*_checked` release check. That check is variable time and also runs on
+    /// a response it then rejects. For a signer's own response only a fault
     /// leads to that. An aggregate of partial responses is a sum of public values either way.
     Response,
-    /// Public: a signer's partial response, from its release check on. As for a signer's own
-    /// response in [`Self::Response`], only a fault makes that check reject one.
+    /// Public: a signer's partial response, when released or passed to an
+    /// explicit `*_checked` release check. As for a signer's own response
+    /// in [`Self::Response`], only a fault makes that check reject one.
     #[cfg(any(feature = "musig2", feature = "frost"))]
     PartialResponse,
     /// Validity: whether a key agreement result is the identity. It never is for a valid peer.

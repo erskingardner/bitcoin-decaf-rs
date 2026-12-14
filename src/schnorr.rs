@@ -53,13 +53,13 @@ impl Signature {
 
     // R's encoding was checked when the verifying key was constructed.
     // Check the response's wire encoding before checking the equation.
+    // Callers pass an already-public or already-declassified response scalar.
     pub(crate) fn checked(
         r: &VerifyingKey,
-        mut s: Scalar,
+        s: Scalar,
         pk: &VerifyingKey,
         msg: &[u8],
     ) -> Result<Self, Error> {
-        declassify(Public::Response, &mut s);
         let s_bytes = scalar::bytes(&s);
         let mut parsed = Scalar::ZERO;
         scalar::parse(&s_bytes, &mut parsed).map_err(|_| Error::InvalidSignature)?;
@@ -70,27 +70,63 @@ impl Signature {
 }
 
 impl SigningKey {
-    /// Sign a message using fresh auxiliary randomness and verify the result.
+    /// Sign a message using fresh auxiliary randomness.
+    ///
+    /// Does not verify the resulting signature before returning it. Use
+    /// [`Self::sign_checked`] to run a post-signing verification check before
+    /// release.
     pub fn sign(&self, msg: &[u8], rng: &mut impl TryCryptoRng) -> Result<Signature, Error> {
+        let aux = Self::random_aux(rng)?;
+        self.sign_with_aux(msg, &aux)
+    }
+
+    /// Sign a message using fresh auxiliary randomness and verify the result
+    /// before releasing it.
+    pub fn sign_checked(
+        &self,
+        msg: &[u8],
+        rng: &mut impl TryCryptoRng,
+    ) -> Result<Signature, Error> {
+        let aux = Self::random_aux(rng)?;
+        self.sign_with_aux_checked(msg, &aux)
+    }
+
+    fn random_aux(rng: &mut impl TryCryptoRng) -> Result<Zeroizing<[u8; 32]>, Error> {
         let mut aux = Zeroizing::new([0; 32]);
         rng.try_fill_bytes(&mut *aux)
             .map_err(|_| Error::Randomness)?;
-        self.sign_with_aux(msg, &aux)
+        Ok(aux)
     }
 
     /// Sign using explicit auxiliary randomness. All zeros gives deterministic
     /// signatures.
     ///
     /// Prefer [`Self::sign`] with fresh randomness in production. Purely
-    /// deterministic signing (`aux = [0; 32]`) is vulnerable to differential
-    /// fault attacks if a fault bypasses or leaks through the release check,
-    /// which runs the variable-time verifier even on a response it withholds.
+    /// deterministic signing (`aux = [0; 32]`) is exposed to differential
+    /// fault attacks; use [`Self::sign_with_aux_checked`] to run a
+    /// post-signing verification check before release.
     #[inline(never)]
     pub fn sign_with_aux(&self, msg: &[u8], aux: &[u8; 32]) -> Result<Signature, Error> {
         let pk = self.verifying_key();
         let mut s = Zeroizing::new(Scalar::ZERO);
         let r = self.sign_response(msg, aux, &pk, &mut s)?;
-        Signature::checked(&r, *s, &pk, msg)
+        let mut s = *s;
+        declassify(Public::Response, &mut s);
+        Ok(Signature { r, s })
+    }
+
+    /// Sign using explicit auxiliary randomness and verify the result before
+    /// releasing it. All zeros gives deterministic signatures.
+    ///
+    /// Prefer [`Self::sign`] or [`Self::sign_checked`] with fresh randomness in
+    /// production. Purely deterministic signing (`aux = [0; 32]`) is still
+    /// vulnerable to differential fault attacks if a fault bypasses or leaks
+    /// through the release check, which runs the variable-time verifier even on
+    /// a response it withholds.
+    #[inline(never)]
+    pub fn sign_with_aux_checked(&self, msg: &[u8], aux: &[u8; 32]) -> Result<Signature, Error> {
+        let sig = self.sign_with_aux(msg, aux)?;
+        Signature::checked(&sig.r, sig.s, &self.verifying_key(), msg)
     }
 
     // The nonce and response arithmetic finishes before the release check needs its stack.
@@ -311,6 +347,20 @@ mod tests {
         assert_eq!(
             Signature::checked(&sig.r, sig.s + Scalar::ONE, &key.verifying_key(), b"fault"),
             Err(Error::InvalidSignature)
+        );
+    }
+
+    #[test]
+    fn checked_signing_matches_unchecked() {
+        let key = SigningKey::from_bytes(&[1; 56]).unwrap();
+        let sig = key.sign_with_aux(b"checked", &[3; 32]).unwrap();
+        assert_eq!(
+            sig,
+            key.sign_with_aux_checked(b"checked", &[3; 32]).unwrap()
+        );
+        assert_eq!(
+            key.sign(b"checked", &mut Seed([3; 32])).unwrap(),
+            key.sign_checked(b"checked", &mut Seed([3; 32])).unwrap()
         );
     }
 

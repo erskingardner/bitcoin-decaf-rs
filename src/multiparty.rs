@@ -121,6 +121,16 @@ impl SecretNonce {
         scalar::add_assign(&mut z, &share);
         let mut partial = PartialSignature(*z);
         declassify(Public::PartialResponse, &mut partial);
+        Ok(partial)
+    }
+
+    pub(crate) fn respond_checked(
+        self,
+        context: [u8; 64],
+        secret: &Scalar,
+        terms: &Terms,
+    ) -> Result<PartialSignature, Error> {
+        let partial = self.respond(context, secret, terms)?;
         terms.verify(&partial)?;
         Ok(partial)
     }
@@ -353,7 +363,7 @@ mod tests {
             public: nonce,
         };
         assert_eq!(
-            faulty.respond([0; 64], &Scalar::ONE, &terms),
+            faulty.respond_checked([0; 64], &Scalar::ONE, &terms),
             Err(Error::InvalidPartial(3))
         );
     }

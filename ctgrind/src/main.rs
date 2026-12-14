@@ -137,10 +137,16 @@ fn signing(mark: Mark) -> Vec<u8> {
     let mut rng = Entropy(0, mark);
     let key = SigningKey::generate(&mut rng).unwrap();
     let signature = key.sign(MESSAGE, &mut rng).unwrap();
+    let checked = key.sign_checked(MESSAGE, &mut rng).unwrap();
     let dh_key = ecdh::SecretKey::generate(&mut rng).unwrap();
     let peer = ecdh::SecretKey::from_bytes(&[2; 56]).unwrap().public_key();
     let shared = dh_key.diffie_hellman(&peer).unwrap();
-    [signature.to_bytes().as_slice(), &public(*shared)].concat()
+    [
+        signature.to_bytes().as_slice(),
+        checked.to_bytes().as_slice(),
+        &public(*shared),
+    ]
+    .concat()
 }
 
 fn two_of_two(mark: Mark) -> Vec<u8> {
@@ -159,7 +165,7 @@ fn two_of_two(mark: Mark) -> Vec<u8> {
     let session = musig2::Session::new(&context, &nonces, MESSAGE).unwrap();
     let partials = [
         session.sign(0, &keys[0], first).unwrap(),
-        session.sign(1, &keys[1], second).unwrap(),
+        session.sign_checked(1, &keys[1], second).unwrap(),
     ];
     let mut out = session.aggregate(&partials).unwrap().to_bytes().to_vec();
     for (nonce, partial) in nonces.iter().zip(partials) {
@@ -194,7 +200,7 @@ fn two_of_three(mark: Mark) -> Vec<u8> {
     let session = frost::Session::new(&package, &list, MESSAGE).unwrap();
     let partials = [
         (1, session.sign(one, first).unwrap()),
-        (3, session.sign(three, second).unwrap()),
+        (3, session.sign_checked(three, second).unwrap()),
     ];
     out.extend(session.aggregate(&partials).unwrap().to_bytes());
     for ((_, nonce), (_, partial)) in list.iter().zip(partials) {
