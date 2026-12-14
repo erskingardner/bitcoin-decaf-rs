@@ -93,6 +93,7 @@ impl Fe {
     }
 
     /// The canonical 56-byte little-endian encoding.
+    #[inline(never)]
     pub fn encode(&self) -> [u8; 56] {
         let mut out = [0u8; 56];
         fiat_p448_to_bytes(&mut out, &self.0);

@@ -12,7 +12,7 @@ use crate::{
 };
 use core::fmt;
 use rand_core::TryCryptoRng;
-use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
+use zeroize::{ZeroizeOnDrop, Zeroizing};
 
 /// A nonzero Decaf448 key-agreement secret and its cached public key.
 ///
@@ -79,11 +79,10 @@ impl SecretKey {
         if identity {
             return Err(Error::InvalidPoint);
         }
-        let mut encoded = shared.encode();
+        let encoded = Zeroizing::new(shared.encode());
         let mut keys = [self.public.bytes, peer.bytes];
         keys.sort_unstable();
-        let output = hash::hash(b"ECDH-Decaf448/v1", &[&encoded, &keys[0], &keys[1]]);
-        encoded.zeroize();
+        let output = hash::hash(b"ECDH-Decaf448/v1", &[&*encoded, &keys[0], &keys[1]]);
         Ok(output.clone())
     }
 }

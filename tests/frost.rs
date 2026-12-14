@@ -481,3 +481,35 @@ fn sign_checked_matches_sign() {
         .unwrap();
     public.verifying_key().verify(MSG, &sig).unwrap();
 }
+
+#[test]
+fn late_identifier_mismatch_preserves_precedence_across_batch_threshold() {
+    let (pkg, shares) = deal(&key(23), 8, 8, &mut Fixture(50)).unwrap();
+    assert_eq!(pkg, pkg.clone());
+    assert_ne!(
+        pkg,
+        PublicKeyPackage::from_commitments(9, pkg.commitments()).unwrap()
+    );
+    let mut rng = Fixture(51);
+    let nonces: Vec<_> = shares
+        .iter()
+        .map(|s| s.commit(MSG, &mut rng).unwrap())
+        .collect();
+    let list: Vec<_> = shares
+        .iter()
+        .zip(&nonces)
+        .map(|(s, n)| (s.identifier(), n.public_nonce()))
+        .collect();
+    let session = Session::new(&pkg, &list, MSG).unwrap();
+    let mut partials: Vec<_> = shares
+        .iter()
+        .zip(nonces)
+        .map(|(s, n)| (s.identifier(), session.sign(s, n).unwrap()))
+        .collect();
+    // Corrupt the last identifier so the preceding 7 valid partials hit the batched path.
+    partials[7].0 = 9;
+    assert_eq!(session.aggregate(&partials), Err(Error::InvalidParticipant));
+    // An invalid partial in the batched prefix still takes precedence over the late mismatch.
+    partials[2].1 = partials[0].1;
+    assert_eq!(session.aggregate(&partials), Err(Error::InvalidPartial(3)));
+}

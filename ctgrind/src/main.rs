@@ -130,6 +130,30 @@ fn keys(mark: Mark) -> Vec<u8> {
     }
     out.extend(key.verifying_key().add_tweak(&tweak).unwrap().to_bytes());
     out.extend(key.verifying_key().mul_tweak(&tweak).unwrap().to_bytes());
+    // Tainted boundary and error paths.
+    let mut noncanonical = [0xff; 56];
+    let mut zero = [0; 56];
+    mark(&mut noncanonical);
+    mark(&mut zero);
+    assert_eq!(
+        SigningKey::from_bytes(&noncanonical).unwrap_err(),
+        Error::InvalidScalar
+    );
+    assert_eq!(
+        SigningKey::from_bytes(&zero).unwrap_err(),
+        Error::ZeroScalar
+    );
+    let negated = key.negate().to_bytes();
+    assert_eq!(key.add_tweak(&*negated).unwrap_err(), Error::ZeroScalar);
+    assert_eq!(key.mul_tweak(&zero).unwrap_err(), Error::ZeroScalar);
+    assert_eq!(
+        key.verifying_key().add_tweak(&*negated).unwrap_err(),
+        Error::InvalidPoint
+    );
+    assert_eq!(
+        key.verifying_key().mul_tweak(&zero).unwrap_err(),
+        Error::ZeroScalar
+    );
     out
 }
 
@@ -139,11 +163,25 @@ fn signing(mark: Mark) -> Vec<u8> {
     let signature = key.sign(MESSAGE, &mut rng).unwrap();
     let checked = key.sign_checked(MESSAGE, &mut rng).unwrap();
     let dh_key = ecdh::SecretKey::generate(&mut rng).unwrap();
+    let dh_imported = ecdh::SecretKey::from_bytes(&*dh_key.to_bytes()).unwrap();
+    let mut noncanonical = [0xff; 56];
+    let mut zero = [0; 56];
+    mark(&mut noncanonical);
+    mark(&mut zero);
+    assert_eq!(
+        ecdh::SecretKey::from_bytes(&noncanonical).unwrap_err(),
+        Error::InvalidScalar
+    );
+    assert_eq!(
+        ecdh::SecretKey::from_bytes(&zero).unwrap_err(),
+        Error::ZeroScalar
+    );
     let peer = ecdh::SecretKey::from_bytes(&[2; 56]).unwrap().public_key();
-    let shared = dh_key.diffie_hellman(&peer).unwrap();
+    let shared = dh_imported.diffie_hellman(&peer).unwrap();
     [
         signature.to_bytes().as_slice(),
         checked.to_bytes().as_slice(),
+        &public(*dh_imported.to_bytes()),
         &public(*shared),
     ]
     .concat()
@@ -190,6 +228,10 @@ fn two_of_three(mark: Mark) -> Vec<u8> {
         })
         .collect();
     let (one, three) = (&shares[0], &shares[2]);
+    assert_eq!(
+        frost::SecretShare::from_bytes(&package, 2, &*one.to_bytes()).unwrap_err(),
+        Error::KeyMismatch
+    );
     let first = one
         .commit_with_extra(MESSAGE, b"attempt-1", &mut rng)
         .unwrap();

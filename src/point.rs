@@ -389,17 +389,6 @@ impl zeroize::Zeroize for Point {
     }
 }
 
-impl ConditionallySelectable for Point {
-    fn conditional_select(a: &Self, b: &Self, c: Choice) -> Self {
-        Self {
-            x: Fe::conditional_select(&a.x, &b.x, c),
-            y: Fe::conditional_select(&a.y, &b.y, c),
-            z: Fe::conditional_select(&a.z, &b.z, c),
-            t: Fe::conditional_select(&a.t, &b.t, c),
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
