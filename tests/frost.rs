@@ -457,3 +457,27 @@ fn python_transcript_with_extra_nonce_salt() {
     assert_eq!(sig.to_bytes().as_slice(), vector("FROST.extra.signature"));
     public.verifying_key().verify(MSG, &sig).unwrap();
 }
+
+#[test]
+fn sign_checked_matches_sign() {
+    let (public, shares) = deal(&key(23), 2, 3, &mut Fixture(31)).unwrap();
+    let s0 = shares[0].commit(MSG, &mut Fixture(41)).unwrap();
+    let s1 = shares[2].commit(MSG, &mut Fixture(42)).unwrap();
+    let s0_dup = shares[0].commit(MSG, &mut Fixture(41)).unwrap();
+    let list = [
+        (shares[0].identifier(), s0.public_nonce()),
+        (shares[2].identifier(), s1.public_nonce()),
+    ];
+    let session = Session::new(&public, &list, MSG).unwrap();
+    let p0 = session.sign(&shares[0], s0).unwrap();
+    let p0_checked = session.sign_checked(&shares[0], s0_dup).unwrap();
+    let p1 = session.sign_checked(&shares[2], s1).unwrap();
+    assert_eq!(p0, p0_checked);
+    let sig = session
+        .aggregate(&[
+            (shares[0].identifier(), p0_checked),
+            (shares[2].identifier(), p1),
+        ])
+        .unwrap();
+    public.verifying_key().verify(MSG, &sig).unwrap();
+}

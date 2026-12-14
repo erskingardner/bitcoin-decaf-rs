@@ -231,7 +231,10 @@ impl<'a> Session<'a> {
         })
     }
 
-    /// Consume the slot's secret nonce and self-verify the partial response.
+    /// Consume the slot's secret nonce and compute the partial response.
+    ///
+    /// Does not self-verify the partial response before returning it. Use
+    /// [`Self::sign_checked`] to verify before release.
     pub fn sign(
         &self,
         index: usize,
@@ -240,6 +243,22 @@ impl<'a> Session<'a> {
     ) -> Result<PartialSignature, Error> {
         self.keys.check(index, key)?;
         nonce.respond(
+            self.keys.context(index, self.msg),
+            &key.secret,
+            &self.terms(index)?,
+        )
+    }
+
+    /// Consume the slot's secret nonce and self-verify the partial response
+    /// before returning it.
+    pub fn sign_checked(
+        &self,
+        index: usize,
+        key: &SigningKey,
+        nonce: SecretNonce,
+    ) -> Result<PartialSignature, Error> {
+        self.keys.check(index, key)?;
+        nonce.respond_checked(
             self.keys.context(index, self.msg),
             &key.secret,
             &self.terms(index)?,

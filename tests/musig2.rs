@@ -406,3 +406,21 @@ fn python_transcript_with_hashed_tweaks_and_extra_nonce_salt() {
     assert_eq!(sig.to_bytes().as_slice(), vector("MuSig2.hashed.signature"));
     pk.verify(MSG, &sig).unwrap();
 }
+
+#[test]
+fn sign_checked_matches_sign() {
+    let keys = [key(1), key(2)];
+    let pks = keys.each_ref().map(SigningKey::verifying_key);
+    let ctx = KeyAggContext::new(&pks).unwrap();
+    let s0 = ctx.commit(0, &keys[0], MSG, &mut Fixture(21)).unwrap();
+    let s1 = ctx.commit(1, &keys[1], MSG, &mut Fixture(22)).unwrap();
+    let s0_dup = ctx.commit(0, &keys[0], MSG, &mut Fixture(21)).unwrap();
+    let nonces = [s0.public_nonce(), s1.public_nonce()];
+    let session = Session::new(&ctx, &nonces, MSG).unwrap();
+    let p0 = session.sign(0, &keys[0], s0).unwrap();
+    let p0_checked = session.sign_checked(0, &keys[0], s0_dup).unwrap();
+    let p1 = session.sign_checked(1, &keys[1], s1).unwrap();
+    assert_eq!(p0, p0_checked);
+    let sig = session.aggregate(&[p0_checked, p1]).unwrap();
+    ctx.verifying_key().verify(MSG, &sig).unwrap();
+}

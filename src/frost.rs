@@ -348,12 +348,32 @@ impl<'a> Session<'a> {
         Ok(&self.signers[i].1)
     }
 
-    /// Consume both secret nonces and self-verify a response for this subset.
+    /// Consume both secret nonces and compute a response for this subset.
+    ///
+    /// Does not self-verify the partial response before returning it. Use
+    /// [`Self::sign_checked`] to verify before release.
     pub fn sign(&self, share: &SecretShare, nonce: SecretNonce) -> Result<PartialSignature, Error> {
         if share.package != self.public.fingerprint {
             return Err(Error::KeyMismatch);
         }
         nonce.respond(
+            share.context(self.msg),
+            &share.secret,
+            self.terms(share.id)?,
+        )
+    }
+
+    /// Consume both secret nonces and self-verify a response for this subset
+    /// before returning it.
+    pub fn sign_checked(
+        &self,
+        share: &SecretShare,
+        nonce: SecretNonce,
+    ) -> Result<PartialSignature, Error> {
+        if share.package != self.public.fingerprint {
+            return Err(Error::KeyMismatch);
+        }
+        nonce.respond_checked(
             share.context(self.msg),
             &share.secret,
             self.terms(share.id)?,
