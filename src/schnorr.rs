@@ -76,9 +76,7 @@ impl SigningKey {
     /// [`Self::sign_checked`] to run a post-signing verification check before
     /// release.
     pub fn sign(&self, msg: &[u8], rng: &mut impl TryCryptoRng) -> Result<Signature, Error> {
-        let mut aux = Zeroizing::new([0; 32]);
-        rng.try_fill_bytes(&mut *aux)
-            .map_err(|_| Error::Randomness)?;
+        let aux = Self::random_aux(rng)?;
         self.sign_with_aux(msg, &aux)
     }
 
@@ -89,10 +87,15 @@ impl SigningKey {
         msg: &[u8],
         rng: &mut impl TryCryptoRng,
     ) -> Result<Signature, Error> {
+        let aux = Self::random_aux(rng)?;
+        self.sign_with_aux_checked(msg, &aux)
+    }
+
+    fn random_aux(rng: &mut impl TryCryptoRng) -> Result<Zeroizing<[u8; 32]>, Error> {
         let mut aux = Zeroizing::new([0; 32]);
         rng.try_fill_bytes(&mut *aux)
             .map_err(|_| Error::Randomness)?;
-        self.sign_with_aux_checked(msg, &aux)
+        Ok(aux)
     }
 
     /// Sign using explicit auxiliary randomness. All zeros gives deterministic
