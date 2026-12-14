@@ -31,7 +31,7 @@ pub enum Public {
     /// leads to that. An aggregate of partial responses is a sum of public values either way.
     Response,
     /// Public: a signer's partial response, when released or passed to an
-    /// explicit `sign_checked` release check. As for a signer's own response
+    /// explicit `*_checked` release check. As for a signer's own response
     /// in [`Self::Response`], only a fault makes that check reject one.
     #[cfg(any(feature = "musig2", feature = "frost"))]
     PartialResponse,

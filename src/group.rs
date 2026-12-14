@@ -158,9 +158,10 @@ pub fn mul_secret(k: &Scalar, p: &Point) -> Zeroizing<Point> {
 
 // All routines below are variable time. Their inputs are public, with two qualifications.
 // A batch coefficient comes from the verifier's own random seed, which protects no secret.
-// The release check runs them on a signature's response or a partial response before it is
-// released. A response that fails the check is withheld, so it was recoded here without
-// becoming public. `declassify::Public` lists both kinds of response.
+// The opt-in `*_checked` release checks (and aggregation) run them on a signature's
+// response or a partial response before it is released. A response that fails an opt-in
+// check is withheld, so it was recoded here without becoming public. `declassify::Public`
+// lists both kinds of response.
 const NAF_LEN: usize = 448;
 // A carry from bit 223 of a full 224-bit integer can become a digit at bit 224.
 const HALF_NAF_LEN: usize = 225;

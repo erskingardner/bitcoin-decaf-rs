@@ -353,14 +353,7 @@ impl<'a> Session<'a> {
     /// Does not self-verify the partial response before returning it. Use
     /// [`Self::sign_checked`] to verify before release.
     pub fn sign(&self, share: &SecretShare, nonce: SecretNonce) -> Result<PartialSignature, Error> {
-        if share.package != self.public.fingerprint {
-            return Err(Error::KeyMismatch);
-        }
-        nonce.respond(
-            share.context(self.msg),
-            &share.secret,
-            self.terms(share.id)?,
-        )
+        self.sign_impl(share, nonce, false)
     }
 
     /// Consume both secret nonces and self-verify a response for this subset
@@ -370,14 +363,25 @@ impl<'a> Session<'a> {
         share: &SecretShare,
         nonce: SecretNonce,
     ) -> Result<PartialSignature, Error> {
+        self.sign_impl(share, nonce, true)
+    }
+
+    fn sign_impl(
+        &self,
+        share: &SecretShare,
+        nonce: SecretNonce,
+        checked: bool,
+    ) -> Result<PartialSignature, Error> {
         if share.package != self.public.fingerprint {
             return Err(Error::KeyMismatch);
         }
-        nonce.respond_checked(
-            share.context(self.msg),
-            &share.secret,
-            self.terms(share.id)?,
-        )
+        let context = share.context(self.msg);
+        let terms = self.terms(share.id)?;
+        if checked {
+            nonce.respond_checked(context, &share.secret, terms)
+        } else {
+            nonce.respond(context, &share.secret, terms)
+        }
     }
 
     /// Check a response for the given participant identifier.

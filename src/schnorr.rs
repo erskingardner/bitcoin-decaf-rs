@@ -53,13 +53,13 @@ impl Signature {
 
     // R's encoding was checked when the verifying key was constructed.
     // Check the response's wire encoding before checking the equation.
+    // Callers pass an already-public or already-declassified response scalar.
     pub(crate) fn checked(
         r: &VerifyingKey,
-        mut s: Scalar,
+        s: Scalar,
         pk: &VerifyingKey,
         msg: &[u8],
     ) -> Result<Self, Error> {
-        declassify(Public::Response, &mut s);
         let s_bytes = scalar::bytes(&s);
         let mut parsed = Scalar::ZERO;
         scalar::parse(&s_bytes, &mut parsed).map_err(|_| Error::InvalidSignature)?;
@@ -122,10 +122,8 @@ impl SigningKey {
     /// a response it withholds.
     #[inline(never)]
     pub fn sign_with_aux_checked(&self, msg: &[u8], aux: &[u8; 32]) -> Result<Signature, Error> {
-        let pk = self.verifying_key();
-        let mut s = Zeroizing::new(Scalar::ZERO);
-        let r = self.sign_response(msg, aux, &pk, &mut s)?;
-        Signature::checked(&r, *s, &pk, msg)
+        let sig = self.sign_with_aux(msg, aux)?;
+        Signature::checked(&sig.r, sig.s, &self.verifying_key(), msg)
     }
 
     // The nonce and response arithmetic finishes before the release check needs its stack.
@@ -343,14 +341,20 @@ mod tests {
     fn release_check_rejects_faulty_response() {
         let key = SigningKey::from_bytes(&[1; 56]).unwrap();
         let sig = key.sign_with_aux(b"fault", &[3; 32]).unwrap();
-        assert_eq!(sig, key.sign_with_aux_checked(b"fault", &[3; 32]).unwrap());
-        assert_eq!(
-            key.sign(b"fault", &mut Seed([3; 32])).unwrap(),
-            key.sign_checked(b"fault", &mut Seed([3; 32])).unwrap()
-        );
         assert_eq!(
             Signature::checked(&sig.r, sig.s + Scalar::ONE, &key.verifying_key(), b"fault"),
             Err(Error::InvalidSignature)
+        );
+    }
+
+    #[test]
+    fn checked_signing_matches_unchecked() {
+        let key = SigningKey::from_bytes(&[1; 56]).unwrap();
+        let sig = key.sign_with_aux(b"checked", &[3; 32]).unwrap();
+        assert_eq!(sig, key.sign_with_aux_checked(b"checked", &[3; 32]).unwrap());
+        assert_eq!(
+            key.sign(b"checked", &mut Seed([3; 32])).unwrap(),
+            key.sign_checked(b"checked", &mut Seed([3; 32])).unwrap()
         );
     }
 
