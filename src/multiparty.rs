@@ -103,15 +103,20 @@ impl SecretNonce {
         self.public
     }
 
+    fn check_binding(&self, context: [u8; 64], terms: &Terms) -> Result<(), Error> {
+        if self.context != context || self.public != terms.nonce {
+            return Err(Error::InvalidNonce);
+        }
+        Ok(())
+    }
+
     pub(crate) fn respond(
         self,
         context: [u8; 64],
         secret: &Scalar,
         terms: &Terms,
     ) -> Result<PartialSignature, Error> {
-        if self.context != context || self.public != terms.nonce {
-            return Err(Error::InvalidNonce);
-        }
+        self.check_binding(context, terms)?;
         Ok(respond_pair(&self.pair, secret, terms))
     }
 
@@ -121,9 +126,8 @@ impl SecretNonce {
         secret: &Scalar,
         terms: &Terms,
     ) -> Result<PartialSignature, Error> {
-        let partial = self.respond(context, secret, terms)?;
-        terms.verify(&partial)?;
-        Ok(partial)
+        self.check_binding(context, terms)?;
+        respond_pair_checked(&self.pair, secret, terms)
     }
 }
 
@@ -138,6 +142,16 @@ pub(crate) fn respond_pair(pair: &[Scalar; 2], secret: &Scalar, terms: &Terms) -
     let mut partial = PartialSignature(*z);
     declassify(Public::PartialResponse, &mut partial);
     partial
+}
+
+pub(crate) fn respond_pair_checked(
+    pair: &[Scalar; 2],
+    secret: &Scalar,
+    terms: &Terms,
+) -> Result<PartialSignature, Error> {
+    let partial = respond_pair(pair, secret, terms);
+    terms.verify(&partial)?;
+    Ok(partial)
 }
 
 /// Round-two response scalar. Authenticate its sender and session out of band.

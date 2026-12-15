@@ -44,11 +44,16 @@ impl TryRng for Fixture {
     }
 }
 
-/// A canonical encoding of a group element other than the identity.
-pub fn point(bytes: &[u8]) -> Option<DecafPoint> {
+/// A canonical encoding of a group element, permitting the identity.
+pub fn point_or_identity(bytes: &[u8]) -> Option<DecafPoint> {
     let bytes: [u8; 56] = bytes.try_into().ok()?;
     Option::<DecafPoint>::from(CompressedDecaf(bytes).decompress())
-        .filter(|p| p.compress().0 == bytes && bytes != [0; 56])
+        .filter(|p| p.compress().0 == bytes)
+}
+
+/// A canonical encoding of a group element other than the identity.
+pub fn point(bytes: &[u8]) -> Option<DecafPoint> {
+    point_or_identity(bytes).filter(|_| bytes != [0; 56])
 }
 
 /// A canonical encoding of a scalar.

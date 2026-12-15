@@ -1,7 +1,7 @@
 #![no_main]
 use bitcoin_decaf::{
     Error, PartialSignature, PublicNonce, SigningKey,
-    musig2::{KeyAggContext, Session},
+    musig2::{AggNonce, KeyAggContext, PreNonce, Session},
 };
 use bitcoin_decaf_fuzz::rng;
 use libfuzzer_sys::fuzz_target;
@@ -79,4 +79,51 @@ fuzz_target!(|input: &[u8]| {
         partials[i] = altered;
         assert_eq!(session.aggregate(&partials), Err(Error::InvalidPartial(i)));
     }
+
+    // Exercise PreNonce, AggNonce wire round-trip, Session::from_agg_nonce, and
+    // stateless deterministic last-signer in a mixed session.
+    let mut mixed_pub = Vec::with_capacity(count);
+    let mut pre_nonces = Vec::with_capacity(count - 1);
+    for (slot, k) in keys[..count - 1].iter().enumerate() {
+        let group_opt = (slot % 2 == 0).then_some(&ctx);
+        let pre = PreNonce::generate_with_extra(k, group_opt, extra, &mut random).unwrap();
+        mixed_pub.push(pre.public_nonce());
+        pre_nonces.push(pre);
+    }
+    let agg_other = AggNonce::new(&mixed_pub).unwrap();
+    let agg_other = AggNonce::from_bytes(&agg_other.to_bytes()).unwrap();
+    let mut det_aux = [0u8; 32];
+    if flags & 16 != 0 {
+        det_aux = random.peek();
+    }
+    let last_slot = count - 1;
+    let (det_pub, det_partial) = ctx
+        .deterministic_sign_with_aux_checked(last_slot, &keys[last_slot], agg_other, rest, &det_aux)
+        .unwrap();
+    mixed_pub.push(det_pub);
+    let full_agg =
+        AggNonce::from_bytes(&agg_other.add(&AggNonce::from(det_pub)).to_bytes()).unwrap();
+    let agg_session = Session::from_agg_nonce(&ctx, full_agg, rest).unwrap();
+    let mut mixed_partials: Vec<_> = pre_nonces
+        .into_iter()
+        .enumerate()
+        .map(|(slot, pre)| {
+            let p = agg_session
+                .sign_precommitted_checked(slot, &keys[slot], pre)
+                .unwrap();
+            agg_session
+                .verify_partial_with_nonce(slot, &mixed_pub[slot], &p)
+                .unwrap();
+            p
+        })
+        .collect();
+    agg_session
+        .verify_partial_with_nonce(last_slot, &det_pub, &det_partial)
+        .unwrap();
+    mixed_partials.push(det_partial);
+    let coord_session = Session::new(&ctx, &mixed_pub, rest).unwrap();
+    assert_eq!(coord_session.agg_nonce(), full_agg);
+    assert_eq!(coord_session.final_nonce(), agg_session.final_nonce());
+    let mixed_sig = coord_session.aggregate(&mixed_partials).unwrap();
+    ctx.verifying_key().verify(rest, &mixed_sig).unwrap();
 });

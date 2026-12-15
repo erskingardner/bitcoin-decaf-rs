@@ -518,10 +518,11 @@ impl KeyAggContext {
         let agg_nonce = agg_other_nonce.add(&AggNonce::from(public));
         let session = Session::from_agg_nonce(self, agg_nonce, msg)?;
         let terms = session.terms_for(index, public)?;
-        let partial = multiparty::respond_pair(&pair, &key.secret, &terms);
-        if checked {
-            terms.verify(&partial)?;
-        }
+        let partial = if checked {
+            multiparty::respond_pair_checked(&pair, &key.secret, &terms)?
+        } else {
+            multiparty::respond_pair(&pair, &key.secret, &terms)
+        };
         Ok((public, partial))
     }
 }
@@ -746,11 +747,11 @@ impl<'a> Session<'a> {
             }
             None => self.terms_for(index, nonce.public)?,
         };
-        let partial = multiparty::respond_pair(&nonce.pair, &key.secret, &terms);
         if checked {
-            terms.verify(&partial)?;
+            multiparty::respond_pair_checked(&nonce.pair, &key.secret, &terms)
+        } else {
+            Ok(multiparty::respond_pair(&nonce.pair, &key.secret, &terms))
         }
-        Ok(partial)
     }
 
     /// Verify a response against its original zero-based slot using the round-one
@@ -815,5 +816,63 @@ mod tests {
             Err(Error::InvalidPoint)
         );
         assert_eq!((ctx.public, ctx.tweak), (public, tweak));
+    }
+
+    #[test]
+    fn precommitted_release_check_rejects_faulty_partial() {
+        let key = SigningKey::from_bytes(&[1; 56]).unwrap();
+        let pk = key.verifying_key();
+        let ctx = KeyAggContext::new(&[pk]).unwrap();
+        let g = VerifyingKey::new(&group::generator()).unwrap();
+        let pub_nonce = PublicNonce {
+            first: g,
+            second: g,
+        };
+        let faulty = PreNonce {
+            // First scalar (2) disagrees with pub_nonce.first (1*G).
+            pair: Box::new(Zeroizing::new([Scalar::ONE + Scalar::ONE, Scalar::ONE])),
+            signer: pk,
+            group: Some((ctx.list_hash, ctx.public)),
+            public: pub_nonce,
+        };
+        let session = Session::from_agg_nonce(&ctx, AggNonce::from(pub_nonce), b"fault").unwrap();
+        assert_eq!(
+            session.sign_precommitted_checked(0, &key, faulty),
+            Err(Error::InvalidPartial(0))
+        );
+    }
+
+    #[test]
+    fn group_bound_prenonce_rejects_same_aggregate_key_from_different_list() {
+        let k0 = SigningKey::from_bytes(&[1; 56]).unwrap();
+        let k1 = SigningKey::from_bytes(&[2; 56]).unwrap();
+        let k2 = SigningKey::from_bytes(&[3; 56]).unwrap();
+        let ctx_a = KeyAggContext::new(&[k0.verifying_key(), k1.verifying_key()]).unwrap();
+        let mut ctx_b = KeyAggContext::new(&[k0.verifying_key(), k2.verifying_key()]).unwrap();
+        assert_ne!(ctx_a.list_hash, ctx_b.list_hash);
+        // Tweak ctx_b so its tweaked aggregate key matches ctx_a's exactly while list_hash differs.
+        let sk_a = ctx_a.keys[0].1 * *k0.secret + ctx_a.keys[1].1 * *k1.secret;
+        let sk_b = ctx_b.keys[0].1 * *k0.secret + ctx_b.keys[1].1 * *k2.secret;
+        ctx_b
+            .add_unvalidated_tweak(&scalar::bytes(&(sk_a - sk_b)))
+            .unwrap();
+        assert_eq!(ctx_a.verifying_key(), ctx_b.verifying_key());
+
+        let g = VerifyingKey::new(&group::generator()).unwrap();
+        let pub_nonce = PublicNonce {
+            first: g,
+            second: g,
+        };
+        let bound_to_a = PreNonce {
+            pair: Box::new(Zeroizing::new([Scalar::ONE, Scalar::ONE])),
+            signer: k0.verifying_key(),
+            group: Some((ctx_a.list_hash, ctx_a.public)),
+            public: pub_nonce,
+        };
+        let session_b = Session::from_agg_nonce(&ctx_b, AggNonce::from(pub_nonce), b"msg").unwrap();
+        assert_eq!(
+            session_b.sign_precommitted(0, &k0, bound_to_a),
+            Err(Error::InvalidNonce)
+        );
     }
 }

@@ -43,7 +43,7 @@ Run `cargo run --locked --example cooperative` for [both multiparty protocols](e
 | `musig2` | Ordered key aggregation, hashed and raw additive tweaks, message-bound or pre-committed two-nonce signing, 112-byte `AggNonce` sessions, stateless deterministic last-signer, partial verification and checked aggregation |
 | `frost` | Trusted-dealer t-of-n sharing, verified import against public polynomial commitments, subset signing with optional session salt, partial verification and checked aggregation |
 
-The crate targets Rust 1.87 or later and uses `no_std`. Both default features, `musig2` and `frost`, enable `alloc`. Applications can enable `alloc` separately to use adaptive batch verification with scratch space proportional to the batch size. With `default-features = false` and no features enabled, the core needs no heap. Batch verification then processes 8 items at a time using eight point buckets and packed scalar digits.
+The crate targets Rust 1.100 or later and uses `no_std`. Both default features, `musig2` and `frost`, enable `alloc`. Applications can enable `alloc` separately to use adaptive batch verification with scratch space proportional to the batch size. With `default-features = false` and no features enabled, the core needs no heap. Batch verification then processes 8 items at a time using eight point buckets and packed scalar digits.
 
 The six direct library dependencies are `fiat-crypto` for the base field, `crypto-bigint` for scalars, `shake` for SHAKE256, `rand_core` for RNG traits, `subtle` for selection and equality, and `zeroize` for secret storage. Default dependency features are disabled. The library forbids unsafe Rust. The isolated test tools have separate manifests and lockfiles.
 

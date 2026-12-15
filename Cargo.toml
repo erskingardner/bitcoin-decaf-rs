@@ -2,7 +2,7 @@
 name = "bitcoin-decaf"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.87"
+rust-version = "1.100"
 description = "Schnorr, MuSig2 and FROST over the Decaf448 prime-order group"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/erskingardner/bitcoin-decaf-rs"

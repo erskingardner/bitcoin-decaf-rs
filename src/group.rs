@@ -69,7 +69,7 @@ pub fn mul_base(k: &Scalar) -> Zeroizing<Point> {
         *slot = selected.as_point();
         selected.zeroize();
     }
-    for (row, row_digits) in COMB.iter().zip(digits.chunks_exact(8)).skip(1) {
+    for (row, row_digits) in COMB.iter().zip(digits.as_chunks::<8>().0).skip(1) {
         for (slot, &digit) in acc.iter_mut().zip(row_digits) {
             let mut selected = select(row, digit);
             let mut next = slot.add_affine(&selected);
@@ -462,7 +462,7 @@ impl PackedRadix16 {
     pub fn recode(&mut self, k: &Scalar) {
         let mut digits = [0; 112];
         crate::recoding::radix16(&bytes(k), &mut digits);
-        for (byte, pair) in self.0.iter_mut().zip(digits.chunks_exact(2)) {
+        for (byte, pair) in self.0.iter_mut().zip(digits.as_chunks::<2>().0) {
             *byte = (pair[0] as u8 & 15) | ((pair[1] as u8) << 4);
         }
     }
