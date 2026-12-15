@@ -1,19 +1,248 @@
 //! Two-round n-of-n MuSig2 adapted from BIP 327. The signer order is significant.
-//! Agree on the complete list, tweaks and message before generating nonces.
-//! Each signer builds its own session from the entire ordered round-one list.
-//! A successful aggregate is an ordinary crate Schnorr signature.
+//! Agree on the complete list, tweaks and message before signing.
+//! Signers can bind nonces to the message in round one via [`KeyAggContext::commit`],
+//! pre-generate message-independent nonces via [`PreNonce`], sign from a 112-byte
+//! [`AggNonce`] via [`Session::from_agg_nonce`], or act as a stateless last signer via
+//! [`KeyAggContext::deterministic_sign`]. A successful aggregate is an ordinary crate
+//! Schnorr signature.
 
 use crate::{
     Error, PartialSignature, PublicNonce, SecretNonce, Signature, SigningKey, VerifyingKey, group,
     hash,
-    multiparty::Terms,
+    multiparty::{self, Terms},
     point::Point,
     scalar::{self, Scalar},
     schnorr,
 };
-use alloc::vec::Vec;
+use alloc::{boxed::Box, vec::Vec};
+use core::fmt;
 use rand_core::TryCryptoRng;
 use shake::Update;
+use zeroize::{ZeroizeOnDrop, Zeroizing};
+
+/// Aggregated 112-byte MuSig2 public nonce `U || V` (component-wise sum of round-one nonces).
+///
+/// Unlike an individual [`PublicNonce`], either component may be the identity element
+/// (encoded as 56 zero bytes), matching BIP 327 `cbytes_ext` / `cpoint_ext`.
+#[derive(Clone, Copy)]
+pub struct AggNonce {
+    first: Point,
+    first_bytes: [u8; 56],
+    second: Point,
+    second_bytes: [u8; 56],
+}
+
+impl PartialEq for AggNonce {
+    fn eq(&self, other: &Self) -> bool {
+        self.first_bytes == other.first_bytes && self.second_bytes == other.second_bytes
+    }
+}
+
+impl Eq for AggNonce {}
+
+impl fmt::Debug for AggNonce {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AggNonce")
+            .field("first", &self.first_bytes)
+            .field("second", &self.second_bytes)
+            .finish()
+    }
+}
+
+impl From<PublicNonce> for AggNonce {
+    fn from(nonce: PublicNonce) -> Self {
+        Self {
+            first: nonce.first.point,
+            first_bytes: nonce.first.bytes,
+            second: nonce.second.point,
+            second_bytes: nonce.second.bytes,
+        }
+    }
+}
+
+impl AggNonce {
+    /// Identity aggregate nonce (`00..00 || 00..00`), representing the sum of zero nonces.
+    ///
+    /// Useful as `agg_other_nonce` for a single-signer [`KeyAggContext::deterministic_sign`]
+    /// call or as an accumulator identity with [`Self::add`].
+    pub const IDENTITY: Self = Self {
+        first: Point::IDENTITY,
+        first_bytes: [0; 56],
+        second: Point::IDENTITY,
+        second_bytes: [0; 56],
+    };
+
+    /// Aggregate a nonempty slice of individual round-one [`PublicNonce`] commitments.
+    pub fn new(nonces: &[PublicNonce]) -> Result<Self, Error> {
+        if nonces.is_empty() {
+            return Err(Error::InvalidCount);
+        }
+        let mut first = Point::IDENTITY;
+        let mut second = Point::IDENTITY;
+        for nonce in nonces {
+            first = first.add(&nonce.first.point);
+            second = second.add(&nonce.second.point);
+        }
+        Ok(Self::from_points(first, second))
+    }
+
+    fn from_points(first: Point, second: Point) -> Self {
+        Self {
+            first,
+            first_bytes: first.encode(),
+            second,
+            second_bytes: second.encode(),
+        }
+    }
+
+    /// Combine two aggregated nonces component-wise.
+    #[must_use]
+    pub fn add(&self, other: &Self) -> Self {
+        Self::from_points(self.first.add(&other.first), self.second.add(&other.second))
+    }
+
+    /// Decode exactly 112 bytes (`U || V`). Canonical identity components (`[0; 56]`)
+    /// are permitted; noncanonical, negative or nonsquare encodings are rejected.
+    pub fn from_bytes(input: &[u8]) -> Result<Self, Error> {
+        if input.len() != 112 {
+            return Err(Error::InvalidPoint);
+        }
+        let first_bytes: [u8; 56] = input[..56].try_into().map_err(|_| Error::InvalidPoint)?;
+        let second_bytes: [u8; 56] = input[56..].try_into().map_err(|_| Error::InvalidPoint)?;
+        let first = Point::decode(&first_bytes).ok_or(Error::InvalidPoint)?;
+        let second = Point::decode(&second_bytes).ok_or(Error::InvalidPoint)?;
+        Ok(Self {
+            first,
+            first_bytes,
+            second,
+            second_bytes,
+        })
+    }
+
+    /// Encode as 112 canonical bytes (`U || V`), with identity encoded as 56 zero bytes.
+    pub fn to_bytes(self) -> [u8; 112] {
+        let mut out = [0; 112];
+        out[..56].copy_from_slice(&self.first_bytes);
+        out[56..].copy_from_slice(&self.second_bytes);
+        out
+    }
+}
+
+/// One-use pre-committed MuSig2 secret nonce generated before the message is known.
+///
+/// Prefer [`KeyAggContext::commit`] when the signing group and message are already known
+/// in round one. Use [`PreNonce`] only when round-one public nonces must be exchanged
+/// ahead of time (for example, pre-generated nonce pools). Keep it private until round
+/// two, pass it by value, and never restore a snapshot or reuse a random stream.
+///
+/// ```compile_fail,E0382
+/// use bitcoin_decaf::musig2::PreNonce;
+/// fn duplicate(n: PreNonce) -> (PreNonce, PreNonce) { (n, n) }
+/// ```
+/// ```compile_fail,E0599
+/// use bitcoin_decaf::musig2::PreNonce;
+/// fn copy(n: &PreNonce) -> PreNonce { (*n).clone() }
+/// ```
+pub struct PreNonce {
+    // Heap-allocated so moving this value copies a pointer, never the secret scalars.
+    pair: Box<Zeroizing<[Scalar; 2]>>,
+    signer: VerifyingKey,
+    group: Option<([u8; 64], VerifyingKey)>,
+    public: PublicNonce,
+}
+
+impl fmt::Debug for PreNonce {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("PreNonce([REDACTED])")
+    }
+}
+
+impl ZeroizeOnDrop for PreNonce {}
+
+impl PreNonce {
+    /// Generate a fresh pre-committed nonce pair bound to `key`, independent of the
+    /// signing group and message.
+    pub fn generate(key: &SigningKey, rng: &mut impl TryCryptoRng) -> Result<Self, Error> {
+        Self::generate_with_extra(key, None, &[], rng)
+    }
+
+    /// Generate a fresh pre-committed nonce pair bound to `key`, optionally bound to
+    /// `context` (its key list and current tweaked aggregate key) and mixed with
+    /// caller-supplied auxiliary session bytes `extra`.
+    ///
+    /// If `context` is `Some`, `key` must appear in `context` or [`Error::KeyMismatch`]
+    /// is returned.
+    #[inline(never)]
+    pub fn generate_with_extra(
+        key: &SigningKey,
+        context: Option<&KeyAggContext>,
+        extra: &[u8],
+        rng: &mut impl TryCryptoRng,
+    ) -> Result<Self, Error> {
+        let signer = key.verifying_key();
+        let group = match context {
+            Some(ctx) => {
+                if !ctx.keys.iter().any(|(k, _)| *k == signer) {
+                    return Err(Error::KeyMismatch);
+                }
+                Some((ctx.list_hash, ctx.public))
+            }
+            None => None,
+        };
+        let mut random = Zeroizing::new([0; 64]);
+        rng.try_fill_bytes(&mut *random)
+            .map_err(|_| Error::Randomness)?;
+        let secret_bytes = key.to_bytes();
+        let extra_len = (extra.len() as u64).to_le_bytes();
+        let mut pair = Box::new(Zeroizing::new([Scalar::ZERO; 2]));
+        for (i, k) in (0u8..).zip(pair.iter_mut()) {
+            *k = match &group {
+                Some((list_hash, public)) => *hash::scalar(
+                    b"MuSig2-Decaf448/v1/prenonce",
+                    &[
+                        &*random,
+                        &*secret_bytes,
+                        &signer.bytes,
+                        &[1],
+                        list_hash,
+                        &public.bytes,
+                        &extra_len,
+                        extra,
+                        &[i],
+                    ],
+                ),
+                None => *hash::scalar(
+                    b"MuSig2-Decaf448/v1/prenonce",
+                    &[
+                        &*random,
+                        &*secret_bytes,
+                        &signer.bytes,
+                        &[0],
+                        &extra_len,
+                        extra,
+                        &[i],
+                    ],
+                ),
+            };
+            scalar::nonzero(k)?;
+        }
+        let public = PublicNonce {
+            first: VerifyingKey::new(&group::mul_base(&pair[0]))?,
+            second: VerifyingKey::new(&group::mul_base(&pair[1]))?,
+        };
+        Ok(Self {
+            pair,
+            signer,
+            group,
+            public,
+        })
+    }
+
+    /// The round-one public nonce commitment to send to peers or the coordinator.
+    pub fn public_nonce(&self) -> PublicNonce {
+        self.public
+    }
+}
 
 /// Ordered, immutable participant list with an optional cumulative additive tweak.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -114,13 +343,17 @@ impl KeyAggContext {
         }
     }
 
+    fn slot_bytes(index: usize) -> [u8; 8] {
+        (index as u64).to_le_bytes()
+    }
+
     fn context(&self, index: usize, msg: &[u8]) -> [u8; 64] {
         *hash::hash(
             b"MuSig2-Decaf448/v1/context",
             &[
                 &self.list_hash,
                 &self.public.bytes,
-                &(index as u64).to_le_bytes(),
+                &Self::slot_bytes(index),
                 msg,
             ],
         )
@@ -162,14 +395,144 @@ impl KeyAggContext {
             rng,
         )
     }
+    /// Stateless last-signer signing hedged with fresh auxiliary randomness.
+    ///
+    /// Computes both this signer's round-one [`PublicNonce`] and round-two
+    /// [`PartialSignature`] in a single stateless call after receiving the aggregated
+    /// nonce `agg_other_nonce` of all other signers.
+    ///
+    /// **At most one signer in a session may use deterministic signing** (the last signer,
+    /// after committing to all other signers' nonces via `agg_other_nonce`). Does not
+    /// self-verify the partial response before release; use
+    /// [`Self::deterministic_sign_checked`] to verify before release.
+    pub fn deterministic_sign(
+        &self,
+        index: usize,
+        key: &SigningKey,
+        agg_other_nonce: AggNonce,
+        msg: &[u8],
+        rng: &mut impl TryCryptoRng,
+    ) -> Result<(PublicNonce, PartialSignature), Error> {
+        let aux = Self::random_aux(rng)?;
+        self.deterministic_sign_with_aux(index, key, agg_other_nonce, msg, &aux)
+    }
+
+    /// Stateless last-signer signing hedged with fresh auxiliary randomness,
+    /// self-verifying the partial response before returning it.
+    ///
+    /// **At most one signer in a session may use deterministic signing.**
+    pub fn deterministic_sign_checked(
+        &self,
+        index: usize,
+        key: &SigningKey,
+        agg_other_nonce: AggNonce,
+        msg: &[u8],
+        rng: &mut impl TryCryptoRng,
+    ) -> Result<(PublicNonce, PartialSignature), Error> {
+        let aux = Self::random_aux(rng)?;
+        self.deterministic_sign_with_aux_checked(index, key, agg_other_nonce, msg, &aux)
+    }
+
+    /// Stateless last-signer signing with explicit 32-byte auxiliary randomness.
+    /// All zeros gives purely deterministic nonces bound to the key, group, slot,
+    /// `agg_other_nonce` and `msg`.
+    ///
+    /// **At most one signer in a session may use deterministic signing.** Prefer
+    /// [`Self::deterministic_sign`] or [`Self::deterministic_sign_with_aux_checked`]
+    /// in production: purely deterministic signing (`aux = [0; 32]`) is exposed to
+    /// differential fault attacks.
+    #[inline(never)]
+    pub fn deterministic_sign_with_aux(
+        &self,
+        index: usize,
+        key: &SigningKey,
+        agg_other_nonce: AggNonce,
+        msg: &[u8],
+        aux: &[u8; 32],
+    ) -> Result<(PublicNonce, PartialSignature), Error> {
+        self.deterministic_sign_impl(index, key, agg_other_nonce, msg, aux, false)
+    }
+
+    /// Stateless last-signer signing with explicit 32-byte auxiliary randomness,
+    /// self-verifying the partial response before returning it.
+    ///
+    /// **At most one signer in a session may use deterministic signing.**
+    #[inline(never)]
+    pub fn deterministic_sign_with_aux_checked(
+        &self,
+        index: usize,
+        key: &SigningKey,
+        agg_other_nonce: AggNonce,
+        msg: &[u8],
+        aux: &[u8; 32],
+    ) -> Result<(PublicNonce, PartialSignature), Error> {
+        self.deterministic_sign_impl(index, key, agg_other_nonce, msg, aux, true)
+    }
+
+    fn random_aux(rng: &mut impl TryCryptoRng) -> Result<Zeroizing<[u8; 32]>, Error> {
+        let mut aux = Zeroizing::new([0; 32]);
+        rng.try_fill_bytes(&mut *aux)
+            .map_err(|_| Error::Randomness)?;
+        Ok(aux)
+    }
+
+    #[inline(never)]
+    fn deterministic_sign_impl(
+        &self,
+        index: usize,
+        key: &SigningKey,
+        agg_other_nonce: AggNonce,
+        msg: &[u8],
+        aux: &[u8; 32],
+        checked: bool,
+    ) -> Result<(PublicNonce, PartialSignature), Error> {
+        self.check(index, key)?;
+        let mut mask = hash::hash::<56>(b"MuSig2-Decaf448/v1/detaux", &[aux]);
+        for (m, d) in mask.iter_mut().zip(key.to_bytes().iter()) {
+            *m ^= d;
+        }
+        let slot_bytes = Self::slot_bytes(index);
+        let other_bytes = agg_other_nonce.to_bytes();
+        let msg_len = (msg.len() as u64).to_le_bytes();
+        let mut pair = Zeroizing::new([Scalar::ZERO; 2]);
+        for (i, k) in (0u8..).zip(pair.iter_mut()) {
+            *k = *hash::scalar(
+                b"MuSig2-Decaf448/v1/detnonce",
+                &[
+                    &*mask,
+                    &self.list_hash,
+                    &self.public.bytes,
+                    &slot_bytes,
+                    &other_bytes,
+                    &msg_len,
+                    msg,
+                    &[i],
+                ],
+            );
+            scalar::nonzero(k)?;
+        }
+        let public = PublicNonce {
+            first: VerifyingKey::new(&group::mul_base(&pair[0]))?,
+            second: VerifyingKey::new(&group::mul_base(&pair[1]))?,
+        };
+        let agg_nonce = agg_other_nonce.add(&AggNonce::from(public));
+        let session = Session::from_agg_nonce(self, agg_nonce, msg)?;
+        let terms = session.terms_for(index, public)?;
+        let partial = multiparty::respond_pair(&pair, &key.secret, &terms);
+        if checked {
+            terms.verify(&partial)?;
+        }
+        Ok((public, partial))
+    }
 }
 
-/// Round two for one key context, round-one list and message. As in BIP 327,
+/// Round two for one key context, round-one nonces and message. As in BIP 327,
 /// a response is bound to its signer's own pair and slot and to the two sums
 /// over all pairs, not to how the other pairs are arranged.
 pub struct Session<'a> {
     keys: &'a KeyAggContext,
-    nonces: &'a [PublicNonce],
+    nonces: Option<&'a [PublicNonce]>,
+    agg_nonce: AggNonce,
     msg: &'a [u8],
     r: VerifyingKey,
     binding: Scalar,
@@ -177,7 +540,10 @@ pub struct Session<'a> {
 }
 
 impl<'a> Session<'a> {
-    /// Recompute both components locally.
+    /// Build a session from the complete ordered round-one [`PublicNonce`] list.
+    ///
+    /// Required for [`Self::verify_partial`] and [`Self::aggregate`]. If a signer
+    /// only receives the 112-byte [`AggNonce`], use [`Self::from_agg_nonce`].
     ///
     /// If the nonces cancel so that R would be the identity, continue with
     /// R = G as BIP 327 does. Stopping here could not say who caused it, and
@@ -194,17 +560,43 @@ impl<'a> Session<'a> {
         if nonces.len() != keys.keys.len() {
             return Err(Error::InvalidCount);
         }
-        let mut d = Point::IDENTITY;
-        let mut e = Point::IDENTITY;
-        for nonce in nonces {
-            d = d.add(&nonce.first.point);
-            e = e.add(&nonce.second.point);
-        }
+        let agg_nonce = AggNonce::new(nonces)?;
+        Self::from_parts(keys, Some(nonces), agg_nonce, msg)
+    }
+
+    /// Build a signer session directly from a 112-byte [`AggNonce`], without
+    /// requiring the full list of peers' individual [`PublicNonce`] commitments.
+    ///
+    /// Supports [`Self::sign`], [`Self::sign_checked`], [`Self::sign_precommitted`],
+    /// [`Self::sign_precommitted_checked`] and [`Self::verify_partial_with_nonce`].
+    /// To aggregate with identifiable abort across all slots, build a session with
+    /// [`Self::new`] from the full round-one list.
+    pub fn from_agg_nonce(
+        keys: &'a KeyAggContext,
+        agg_nonce: AggNonce,
+        msg: &'a [u8],
+    ) -> Result<Self, Error> {
+        Self::from_parts(keys, None, agg_nonce, msg)
+    }
+
+    fn from_parts(
+        keys: &'a KeyAggContext,
+        nonces: Option<&'a [PublicNonce]>,
+        agg_nonce: AggNonce,
+        msg: &'a [u8],
+    ) -> Result<Self, Error> {
         let binding = *hash::scalar(
             b"MuSig2-Decaf448/v1/noncecoef",
-            &[&d.encode(), &e.encode(), &keys.public.bytes, msg],
+            &[
+                &agg_nonce.first_bytes,
+                &agg_nonce.second_bytes,
+                &keys.public.bytes,
+                msg,
+            ],
         );
-        let mut r = d.add(&group::mul_vartime(binding, e));
+        let mut r = agg_nonce
+            .first
+            .add(&group::mul_vartime(binding, agg_nonce.second));
         if bool::from(r.is_identity()) {
             r = group::generator();
         }
@@ -213,6 +605,7 @@ impl<'a> Session<'a> {
         Ok(Self {
             keys,
             nonces,
+            agg_nonce,
             msg,
             r,
             binding,
@@ -220,16 +613,32 @@ impl<'a> Session<'a> {
         })
     }
 
-    fn terms(&self, index: usize) -> Result<Terms, Error> {
+    /// Return the 112-byte aggregated public nonce `U || V` for this session.
+    pub fn agg_nonce(&self) -> AggNonce {
+        self.agg_nonce
+    }
+
+    /// Return the effective final nonce commitment `R` (after any `R = G` fallback).
+    pub fn final_nonce(&self) -> VerifyingKey {
+        self.r
+    }
+
+    fn terms_for(&self, index: usize, nonce: PublicNonce) -> Result<Terms, Error> {
         let &(key, a) = self.keys.keys.get(index).ok_or(Error::InvalidParticipant)?;
         Ok(Terms {
             signer: index,
             key: key.point,
             key_bytes: Some(key.bytes),
-            nonce: self.nonces[index],
+            nonce,
             binding: self.binding,
             weight: self.challenge * a,
         })
+    }
+
+    fn terms(&self, index: usize) -> Result<Terms, Error> {
+        let nonces = self.nonces.ok_or(Error::InvalidNonce)?;
+        let nonce = *nonces.get(index).ok_or(Error::InvalidParticipant)?;
+        self.terms_for(index, nonce)
     }
 
     /// Consume the slot's secret nonce and compute the partial response.
@@ -256,6 +665,11 @@ impl<'a> Session<'a> {
         self.sign_impl(index, key, nonce, true)
     }
 
+    fn check_signer(&self, index: usize, key: &SigningKey) -> Result<(), Error> {
+        self.keys.check(index, key)?;
+        Ok(())
+    }
+
     fn sign_impl(
         &self,
         index: usize,
@@ -263,9 +677,14 @@ impl<'a> Session<'a> {
         nonce: SecretNonce,
         checked: bool,
     ) -> Result<PartialSignature, Error> {
-        self.keys.check(index, key)?;
+        self.check_signer(index, key)?;
         let context = self.keys.context(index, self.msg);
-        let terms = self.terms(index)?;
+        let terms = match self.nonces {
+            Some(list) => {
+                self.terms_for(index, *list.get(index).ok_or(Error::InvalidParticipant)?)?
+            }
+            None => self.terms_for(index, nonce.public_nonce())?,
+        };
         if checked {
             nonce.respond_checked(context, &key.secret, &terms)
         } else {
@@ -273,17 +692,96 @@ impl<'a> Session<'a> {
         }
     }
 
-    /// Verify a response against its original zero-based slot. Slots that repeat
-    /// both a key and a nonce pair accept the same response.
+    /// Consume a pre-committed [`PreNonce`] and compute the partial response.
+    ///
+    /// Always consumes and wipes `nonce`, even on error. Checks that `key` matches
+    /// slot `index`, that `nonce` was generated for `key` (and for this key context
+    /// if bound at generation time), and—when this session was created with
+    /// [`Self::new`]—that `nonce.public_nonce()` matches slot `index` in the
+    /// round-one list. Does not self-verify the partial response before returning it;
+    /// use [`Self::sign_precommitted_checked`] to verify before release.
+    pub fn sign_precommitted(
+        &self,
+        index: usize,
+        key: &SigningKey,
+        nonce: PreNonce,
+    ) -> Result<PartialSignature, Error> {
+        self.sign_precommitted_impl(index, key, nonce, false)
+    }
+
+    /// Consume a pre-committed [`PreNonce`] and self-verify the partial response
+    /// before returning it.
+    pub fn sign_precommitted_checked(
+        &self,
+        index: usize,
+        key: &SigningKey,
+        nonce: PreNonce,
+    ) -> Result<PartialSignature, Error> {
+        self.sign_precommitted_impl(index, key, nonce, true)
+    }
+
+    fn sign_precommitted_impl(
+        &self,
+        index: usize,
+        key: &SigningKey,
+        nonce: PreNonce,
+        checked: bool,
+    ) -> Result<PartialSignature, Error> {
+        self.check_signer(index, key)?;
+        if nonce.signer != key.verifying_key() {
+            return Err(Error::InvalidNonce);
+        }
+        if let Some((list_hash, public)) = nonce.group
+            && (list_hash != self.keys.list_hash || public != self.keys.public)
+        {
+            return Err(Error::InvalidNonce);
+        }
+        let terms = match self.nonces {
+            Some(list) => {
+                let expected = *list.get(index).ok_or(Error::InvalidParticipant)?;
+                if nonce.public != expected {
+                    return Err(Error::InvalidNonce);
+                }
+                self.terms_for(index, expected)?
+            }
+            None => self.terms_for(index, nonce.public)?,
+        };
+        let partial = multiparty::respond_pair(&nonce.pair, &key.secret, &terms);
+        if checked {
+            terms.verify(&partial)?;
+        }
+        Ok(partial)
+    }
+
+    /// Verify a response against its original zero-based slot using the round-one
+    /// list passed to [`Self::new`]. Returns [`Error::InvalidNonce`] if this session
+    /// was created with [`Self::from_agg_nonce`]; use [`Self::verify_partial_with_nonce`]
+    /// in that case.
     pub fn verify_partial(&self, index: usize, partial: &PartialSignature) -> Result<(), Error> {
         self.terms(index)?.verify(partial)
+    }
+
+    /// Verify a response against its zero-based slot and explicit [`PublicNonce`].
+    /// Works on sessions created with either [`Self::new`] or [`Self::from_agg_nonce`].
+    pub fn verify_partial_with_nonce(
+        &self,
+        index: usize,
+        nonce: &PublicNonce,
+        partial: &PartialSignature,
+    ) -> Result<(), Error> {
+        self.terms_for(index, *nonce)?.verify(partial)
     }
 
     /// Batch-check the contributions, apply the accumulated tweak correction,
     /// and verify the resulting Schnorr signature. A failed contribution check
     /// reports the first invalid response in key-list order.
+    ///
+    /// Requires the full round-one list passed to [`Self::new`]; returns
+    /// [`Error::InvalidNonce`] if this session was created with
+    /// [`Self::from_agg_nonce`].
     pub fn aggregate(&self, partials: &[PartialSignature]) -> Result<Signature, Error> {
-        if partials.len() != self.nonces.len() {
+        let nonces = self.nonces.ok_or(Error::InvalidNonce)?;
+        if partials.len() != nonces.len() {
             return Err(Error::InvalidCount);
         }
         let terms = (0..partials.len())

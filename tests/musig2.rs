@@ -3,7 +3,7 @@
 mod common;
 use bitcoin_decaf::{
     Error, PartialSignature, PublicNonce, SecretNonce, SigningKey,
-    musig2::{KeyAggContext, Session},
+    musig2::{AggNonce, KeyAggContext, PreNonce, Session},
 };
 use common::*;
 
@@ -427,4 +427,287 @@ fn sign_checked_matches_sign() {
     let mut tweaked = ctx.clone();
     tweaked.add_hashed_tweak(b"diff").unwrap();
     assert_ne!(ctx, tweaked);
+}
+
+#[test]
+fn agg_nonce_wire_format_and_from_agg_nonce_session() {
+    assert_eq!(AggNonce::new(&[]), Err(Error::InvalidCount));
+    assert_eq!(AggNonce::from_bytes(&[0; 111]), Err(Error::InvalidPoint));
+    assert_eq!(AggNonce::from_bytes(&[0; 113]), Err(Error::InvalidPoint));
+    // Identity components are valid in AggNonce (unlike PublicNonce).
+    let id = AggNonce::from_bytes(&[0; 112]).unwrap();
+    assert_eq!(id, AggNonce::IDENTITY);
+    assert_eq!(id.to_bytes(), [0; 112]);
+    assert_eq!(PublicNonce::from_bytes(&[0; 112]), Err(Error::InvalidPoint));
+
+    // Reject non-canonical (>= p), negative LSB, and non-square in either half.
+    let mut p = [0xffu8; 56];
+    p[28] = 0xfe;
+    let mut odd_zero = [0u8; 56];
+    odd_zero[0] = 1;
+    let mut bad_half = [0u8; 112];
+    for bad in [&p, &odd_zero] {
+        bad_half[..56].copy_from_slice(bad);
+        bad_half[56..].fill(0);
+        assert_eq!(AggNonce::from_bytes(&bad_half), Err(Error::InvalidPoint));
+        bad_half[..56].fill(0);
+        bad_half[56..].copy_from_slice(bad);
+        assert_eq!(AggNonce::from_bytes(&bad_half), Err(Error::InvalidPoint));
+    }
+
+    let keys = [key(3), key(9), key(17)];
+    let pks = keys.each_ref().map(SigningKey::verifying_key);
+    let ctx = KeyAggContext::new(&pks).unwrap();
+    let secrets = [0, 1, 2].map(|i| {
+        ctx.commit(i, &keys[i], MSG, &mut Fixture(10 + i as u8))
+            .unwrap()
+    });
+    let pubnonces = secrets.each_ref().map(SecretNonce::public_nonce);
+
+    let agg = AggNonce::new(&pubnonces).unwrap();
+    let agg_step = AggNonce::from(pubnonces[0])
+        .add(&AggNonce::from(pubnonces[1]))
+        .add(&AggNonce::from(pubnonces[2]));
+    assert_eq!(agg, agg_step);
+    assert_eq!(agg.add(&AggNonce::IDENTITY), agg);
+    assert_eq!(AggNonce::from_bytes(&agg.to_bytes()).unwrap(), agg);
+
+    let full_session = Session::new(&ctx, &pubnonces, MSG).unwrap();
+    let agg_session = Session::from_agg_nonce(&ctx, agg, MSG).unwrap();
+    assert_eq!(full_session.agg_nonce(), agg);
+    assert_eq!(agg_session.agg_nonce(), agg);
+    assert_eq!(full_session.final_nonce(), agg_session.final_nonce());
+
+    // Sign via the 112-byte AggNonce session without the full pubnonce slice.
+    let partials: Vec<_> = secrets
+        .into_iter()
+        .enumerate()
+        .map(|(i, sn)| {
+            let p = if i == 0 {
+                agg_session.sign_checked(i, &keys[i], sn).unwrap()
+            } else {
+                agg_session.sign(i, &keys[i], sn).unwrap()
+            };
+            agg_session
+                .verify_partial_with_nonce(i, &pubnonces[i], &p)
+                .unwrap();
+            p
+        })
+        .collect();
+
+    // AggNonce-only sessions reject slot-indexed verify_partial and aggregate.
+    assert_eq!(
+        agg_session.verify_partial(0, &partials[0]),
+        Err(Error::InvalidNonce)
+    );
+    assert_eq!(agg_session.aggregate(&partials), Err(Error::InvalidNonce));
+
+    // Coordinator aggregates with the full list and verifies the final signature.
+    let sig = full_session.aggregate(&partials).unwrap();
+    ctx.verifying_key().verify(MSG, &sig).unwrap();
+
+    // Identity AggNonce continues with R = G.
+    let cancelled = Session::from_agg_nonce(&ctx, AggNonce::IDENTITY, MSG).unwrap();
+    assert_eq!(
+        cancelled.final_nonce(),
+        SigningKey::from_bytes(&scalar(1)).unwrap().verifying_key()
+    );
+}
+
+#[test]
+fn python_precommitted_nonces_and_agg_nonce_session() {
+    let keys = [3, 9, 17].map(key);
+    let pks = keys.each_ref().map(SigningKey::verifying_key);
+    let ctx = KeyAggContext::new(&pks).unwrap();
+    assert_eq!(
+        ctx.verifying_key().to_bytes().as_slice(),
+        vector("MuSig2.pre.key")
+    );
+
+    let pre0 = PreNonce::generate(&keys[0], &mut Fixture(40)).unwrap();
+    let pre1 =
+        PreNonce::generate_with_extra(&keys[1], Some(&ctx), b"pool-1", &mut Fixture(41)).unwrap();
+    let sn2 = ctx.commit(2, &keys[2], MSG, &mut Fixture(42)).unwrap();
+    assert_eq!(format!("{pre0:?}"), "PreNonce([REDACTED])");
+
+    let pubnonces = [pre0.public_nonce(), pre1.public_nonce(), sn2.public_nonce()];
+    for (i, pn) in pubnonces.iter().enumerate() {
+        assert_eq!(
+            pn.to_bytes().as_slice(),
+            vector(&format!("MuSig2.pre.nonce.{i}"))
+        );
+    }
+
+    let agg = AggNonce::new(&pubnonces).unwrap();
+    assert_eq!(agg.to_bytes().as_slice(), vector("MuSig2.pre.aggnonce"));
+
+    // Signers only need the 112-byte AggNonce.
+    let signer_session = Session::from_agg_nonce(&ctx, agg, MSG).unwrap();
+    let p0 = signer_session.sign_precommitted(0, &keys[0], pre0).unwrap();
+    let p1 = signer_session
+        .sign_precommitted_checked(1, &keys[1], pre1)
+        .unwrap();
+    let p2 = signer_session.sign(2, &keys[2], sn2).unwrap();
+    let partials = [p0, p1, p2];
+    for (i, p) in partials.iter().enumerate() {
+        assert_eq!(
+            p.to_bytes().as_slice(),
+            vector(&format!("MuSig2.pre.partial.{i}"))
+        );
+    }
+
+    let coord_session = Session::new(&ctx, &pubnonces, MSG).unwrap();
+    let sig = coord_session.aggregate(&partials).unwrap();
+    assert_eq!(sig.to_bytes().as_slice(), vector("MuSig2.pre.signature"));
+    ctx.verifying_key().verify(MSG, &sig).unwrap();
+}
+
+#[test]
+fn precommitted_nonce_rejects_wrong_key_group_tweak_and_slot_nonce() {
+    let keys = [key(1), key(2)];
+    let outsider = key(99);
+    let pks = keys.each_ref().map(SigningKey::verifying_key);
+    let ctx = KeyAggContext::new(&pks).unwrap();
+
+    assert!(matches!(
+        PreNonce::generate_with_extra(&outsider, Some(&ctx), b"", &mut Fixture(1)),
+        Err(Error::KeyMismatch)
+    ));
+    assert!(matches!(
+        PreNonce::generate(&keys[0], &mut Failed),
+        Err(Error::Randomness)
+    ));
+
+    // Group-bound PreNonce rejects a tweaked or different KeyAggContext.
+    let bound =
+        PreNonce::generate_with_extra(&keys[0], Some(&ctx), b"tag", &mut Fixture(2)).unwrap();
+    let other = PreNonce::generate(&keys[1], &mut Fixture(3)).unwrap();
+    let pubnonces = [bound.public_nonce(), other.public_nonce()];
+    let mut tweaked = ctx.clone();
+    tweaked.add_hashed_tweak(b"tap").unwrap();
+    let tweaked_session = Session::new(&tweaked, &pubnonces, MSG).unwrap();
+    assert_eq!(
+        tweaked_session.sign_precommitted(0, &keys[0], bound),
+        Err(Error::InvalidNonce)
+    );
+    // Unbound PreNonce succeeds even on the tweaked context and any message.
+    let p1 = tweaked_session
+        .sign_precommitted_checked(1, &keys[1], other)
+        .unwrap();
+    tweaked_session.verify_partial(1, &p1).unwrap();
+
+    // Wrong signer key vs slot, wrong signer vs PreNonce, and wrong slot nonce.
+    let pre_a = PreNonce::generate(&keys[0], &mut Fixture(4)).unwrap();
+    let pre_b = PreNonce::generate(&keys[1], &mut Fixture(5)).unwrap();
+    let pair_nonces = [pre_a.public_nonce(), pre_b.public_nonce()];
+    let session = Session::new(&ctx, &pair_nonces, MSG).unwrap();
+    assert_eq!(
+        session.sign_precommitted(0, &keys[1], pre_a),
+        Err(Error::KeyMismatch)
+    );
+    let pre_for_1 = PreNonce::generate(&keys[1], &mut Fixture(6)).unwrap();
+    assert_eq!(
+        session.sign_precommitted(0, &keys[0], pre_for_1),
+        Err(Error::InvalidNonce)
+    );
+    let mismatched_pub = PreNonce::generate(&keys[0], &mut Fixture(7)).unwrap();
+    assert_eq!(
+        session.sign_precommitted(0, &keys[0], mismatched_pub),
+        Err(Error::InvalidNonce)
+    );
+}
+
+#[test]
+fn python_deterministic_last_signer_and_hedging() {
+    let keys = [3, 9, 17].map(key);
+    let pks = keys.each_ref().map(SigningKey::verifying_key);
+    let mut ctx = KeyAggContext::new(&pks).unwrap();
+    ctx.add_hashed_tweak(b"taproot").unwrap();
+    assert_eq!(
+        ctx.verifying_key().to_bytes().as_slice(),
+        vector("MuSig2.det.key")
+    );
+
+    let aux_hedged: [u8; 32] = core::array::from_fn(|i| (90 + i) as u8);
+    for (prefix, aux) in [("MuSig2.det", [0u8; 32]), ("MuSig2.det_hedged", aux_hedged)] {
+        let s0 = ctx.commit(0, &keys[0], MSG, &mut Fixture(50)).unwrap();
+        let s1 = ctx.commit(1, &keys[1], MSG, &mut Fixture(51)).unwrap();
+        let agg_other = AggNonce::new(&[s0.public_nonce(), s1.public_nonce()]).unwrap();
+        assert_eq!(
+            agg_other.to_bytes().as_slice(),
+            vector(&format!("{prefix}.agg_other"))
+        );
+
+        let (pn2, p2) = ctx
+            .deterministic_sign_with_aux(2, &keys[2], agg_other, MSG, &aux)
+            .unwrap();
+        let (pn2_chk, p2_chk) = ctx
+            .deterministic_sign_with_aux_checked(2, &keys[2], agg_other, MSG, &aux)
+            .unwrap();
+        assert_eq!((pn2, p2), (pn2_chk, p2_chk));
+        assert_eq!(
+            pn2.to_bytes().as_slice(),
+            vector(&format!("{prefix}.nonce.2"))
+        );
+        assert_eq!(
+            p2.to_bytes().as_slice(),
+            vector(&format!("{prefix}.partial.2"))
+        );
+
+        let all_nonces = [s0.public_nonce(), s1.public_nonce(), pn2];
+        let session = Session::new(&ctx, &all_nonces, MSG).unwrap();
+        let p0 = session.sign(0, &keys[0], s0).unwrap();
+        let p1 = session.sign(1, &keys[1], s1).unwrap();
+        let sig = session.aggregate(&[p0, p1, p2]).unwrap();
+        assert_eq!(
+            sig.to_bytes().as_slice(),
+            vector(&format!("{prefix}.signature"))
+        );
+        ctx.verifying_key().verify(MSG, &sig).unwrap();
+    }
+
+    // Hedging with RNG matches explicit aux; different aux/msg/other-nonce produce distinct nonces.
+    let (pn_rng, p_rng) = ctx
+        .deterministic_sign(2, &keys[2], AggNonce::IDENTITY, MSG, &mut Fixture(90))
+        .unwrap();
+    let (pn_rng_chk, p_rng_chk) = ctx
+        .deterministic_sign_checked(2, &keys[2], AggNonce::IDENTITY, MSG, &mut Fixture(90))
+        .unwrap();
+    let (pn_aux, p_aux) = ctx
+        .deterministic_sign_with_aux(2, &keys[2], AggNonce::IDENTITY, MSG, &aux_hedged)
+        .unwrap();
+    assert_eq!((pn_rng, p_rng), (pn_rng_chk, p_rng_chk));
+    assert_eq!((pn_rng, p_rng), (pn_aux, p_aux));
+    let (pn_zero, _) = ctx
+        .deterministic_sign_with_aux(2, &keys[2], AggNonce::IDENTITY, MSG, &[0; 32])
+        .unwrap();
+    assert_ne!(pn_rng, pn_zero);
+    let (pn_msg, _) = ctx
+        .deterministic_sign_with_aux(2, &keys[2], AggNonce::IDENTITY, b"other", &[0; 32])
+        .unwrap();
+    assert_ne!(pn_zero, pn_msg);
+
+    // 1-of-1 stateless deterministic signing with AggNonce::IDENTITY.
+    let solo_ctx = KeyAggContext::new(&[pks[0]]).unwrap();
+    let (solo_pn, solo_p) = solo_ctx
+        .deterministic_sign_checked(0, &keys[0], AggNonce::IDENTITY, MSG, &mut Fixture(1))
+        .unwrap();
+    let solo_nonces = [solo_pn];
+    let solo_session = Session::new(&solo_ctx, &solo_nonces, MSG).unwrap();
+    let solo_sig = solo_session.aggregate(&[solo_p]).unwrap();
+    solo_ctx.verifying_key().verify(MSG, &solo_sig).unwrap();
+
+    // Error paths.
+    assert_eq!(
+        ctx.deterministic_sign_with_aux(2, &keys[0], AggNonce::IDENTITY, MSG, &[0; 32]),
+        Err(Error::KeyMismatch)
+    );
+    assert_eq!(
+        ctx.deterministic_sign_with_aux(3, &keys[2], AggNonce::IDENTITY, MSG, &[0; 32]),
+        Err(Error::InvalidParticipant)
+    );
+    assert_eq!(
+        ctx.deterministic_sign(2, &keys[2], AggNonce::IDENTITY, MSG, &mut Failed),
+        Err(Error::Randomness)
+    );
 }

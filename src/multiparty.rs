@@ -112,16 +112,7 @@ impl SecretNonce {
         if self.context != context || self.public != terms.nonce {
             return Err(Error::InvalidNonce);
         }
-        let [first, second] = &**self.pair;
-        let mut z = Zeroizing::new(terms.binding);
-        scalar::mul_assign(&mut z, second);
-        scalar::add_assign(&mut z, first);
-        let mut share = Zeroizing::new(terms.weight);
-        scalar::mul_assign(&mut share, secret);
-        scalar::add_assign(&mut z, &share);
-        let mut partial = PartialSignature(*z);
-        declassify(Public::PartialResponse, &mut partial);
-        Ok(partial)
+        Ok(respond_pair(&self.pair, secret, terms))
     }
 
     pub(crate) fn respond_checked(
@@ -134,6 +125,19 @@ impl SecretNonce {
         terms.verify(&partial)?;
         Ok(partial)
     }
+}
+
+pub(crate) fn respond_pair(pair: &[Scalar; 2], secret: &Scalar, terms: &Terms) -> PartialSignature {
+    let [first, second] = pair;
+    let mut z = Zeroizing::new(terms.binding);
+    scalar::mul_assign(&mut z, second);
+    scalar::add_assign(&mut z, first);
+    let mut share = Zeroizing::new(terms.weight);
+    scalar::mul_assign(&mut share, secret);
+    scalar::add_assign(&mut z, &share);
+    let mut partial = PartialSignature(*z);
+    declassify(Public::PartialResponse, &mut partial);
+    partial
 }
 
 /// Round-two response scalar. Authenticate its sender and session out of band.
