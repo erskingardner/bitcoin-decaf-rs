@@ -210,6 +210,25 @@ fn two_of_two(mark: Mark) -> Vec<u8> {
         out.extend(nonce.to_bytes());
         out.extend(partial.to_bytes());
     }
+    // Exercise PreNonce, AggNonce session and stateless deterministic last-signer.
+    let pre =
+        musig2::PreNonce::generate_with_extra(&keys[0], Some(&context), b"pool", &mut rng).unwrap();
+    let other_agg = musig2::AggNonce::from(pre.public_nonce());
+    let (det_pub, det_partial) = context
+        .deterministic_sign_checked(1, &keys[1], other_agg, MESSAGE, &mut rng)
+        .unwrap();
+    let full_agg = other_agg.add(&musig2::AggNonce::from(det_pub));
+    let agg_session = musig2::Session::from_agg_nonce(&context, full_agg, MESSAGE).unwrap();
+    let pre_partial = agg_session
+        .sign_precommitted_checked(0, &keys[0], pre)
+        .unwrap();
+    let combined = [pre_partial, det_partial];
+    let det_nonces = [other_agg, musig2::AggNonce::from(det_pub)];
+    out.extend(det_pub.to_bytes());
+    for (a, p) in det_nonces.iter().zip(combined) {
+        out.extend(a.to_bytes());
+        out.extend(p.to_bytes());
+    }
     out
 }
 

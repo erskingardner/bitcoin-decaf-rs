@@ -116,6 +116,76 @@ def partially_cancelled(pk, pairs, respond):
         finish(name, r, s, pk)
 
 
+def musig_precommitted(name, keys, extra):
+    """Mixed session: slot 0 unbound PreNonce, slot 1 group-bound PreNonce, slot 2 commit."""
+    suite = "MuSig2-Decaf448/v1/"
+    digest, coeff, aggregate = keyagg(keys)
+    pk = record(name + ".key", point(aggregate))
+    # Slot 0: PreNonce::generate (group flag = 0, extra = b"")
+    d0 = stream(40, 64) + le(keys[0]) + point(keys[0]) + b"\x00" + (0).to_bytes(8, "little")
+    p0 = [hs(suite + "prenonce", d0 + bytes([j])) for j in (0, 1)]
+    # Slot 1: PreNonce::generate_with_extra (group flag = 1, digest || pk, extra)
+    d1 = (
+        stream(41, 64) + le(keys[1]) + point(keys[1]) + b"\x01" + digest + pk
+        + len(extra).to_bytes(8, "little") + extra
+    )
+    p1 = [hs(suite + "prenonce", d1 + bytes([j])) for j in (0, 1)]
+    # Slot 2: regular commit
+    ctx2 = h(suite + "context", digest + pk + (2).to_bytes(8, "little") + msg, 64)
+    p2 = nonce(suite, keys[2], ctx2, 42)
+    pairs = [p0, p1, p2]
+    for i, pair in enumerate(pairs):
+        record(f"{name}.nonce.{i}", wire(pair))
+    d = sum(pair[0] for pair in pairs)
+    e = sum(pair[1] for pair in pairs)
+    agg = record(f"{name}.aggnonce", point(d) + point(e))
+    b = hs(suite + "noncecoef", agg + pk + msg)
+    r = point((d + b * e) % L or 1)
+    c = challenge(r, pk)
+    s = 0
+    for i, (k1, k2) in enumerate(pairs):
+        z = (k1 + k2 * b + c * keys[i] * coeff[i]) % L
+        record(f"{name}.partial.{i}", le(z))
+        s += z
+    finish(name, r, s, pk)
+
+
+def musig_deterministic(name, keys, hashed_tweak, aux):
+    """3-of-3 session where slot 2 uses stateless deterministic last-signer."""
+    suite = "MuSig2-Decaf448/v1/"
+    digest, coeff, aggregate = keyagg(keys)
+    tweak = hs(suite + "tweak", point(aggregate) + hashed_tweak)
+    pk = record(name + ".key", point(aggregate + tweak))
+    pairs = []
+    for i in (0, 1):
+        ctx = h(suite + "context", digest + pk + i.to_bytes(8, "little") + msg, 64)
+        pairs.append(nonce(suite, keys[i], ctx, 50 + i))
+    d_other = sum(pair[0] for pair in pairs)
+    e_other = sum(pair[1] for pair in pairs)
+    agg_other = record(f"{name}.agg_other", point(d_other) + point(e_other))
+    mask = h(suite + "detaux", aux, 56)
+    masked = bytes(a ^ b for a, b in zip(le(keys[2]), mask))
+    det_input = (
+        masked + digest + pk + (2).to_bytes(8, "little") + agg_other
+        + len(msg).to_bytes(8, "little") + msg
+    )
+    p2 = [hs(suite + "detnonce", det_input + bytes([j])) for j in (0, 1)]
+    record(f"{name}.nonce.2", wire(p2))
+    pairs.append(p2)
+    d = d_other + p2[0]
+    e = e_other + p2[1]
+    b = hs(suite + "noncecoef", point(d) + point(e) + pk + msg)
+    r = point((d + b * e) % L or 1)
+    c = challenge(r, pk)
+    s = c * tweak
+    for i, (k1, k2) in enumerate(pairs):
+        z = (k1 + k2 * b + c * keys[i] * coeff[i]) % L
+        if i == 2:
+            record(f"{name}.partial.2", le(z))
+        s += z
+    finish(name, r, s, pk)
+
+
 def frost(name, n, coeff, dealt, subset, extra=b""):
     """One session. Records the shares of the identifiers in dealt, which include the signers."""
     suite = "FROST-Decaf448/v1/"
@@ -203,6 +273,9 @@ for count in (1, 3):
     record(f"MuSig2.equal.{count}.key", point(keyagg([5] * count)[2]))
 for repeated in (5, 7):
     record(f"MuSig2.repeated.{repeated}.key", point(keyagg([5, 7, repeated])[2]))
+musig_precommitted("MuSig2.pre", [3, 9, 17], b"pool-1")
+musig_deterministic("MuSig2.det", [3, 9, 17], b"taproot", bytes(32))
+musig_deterministic("MuSig2.det_hedged", [3, 9, 17], b"taproot", stream(90, 32))
 frost("FROST", 5, [23] + [hs("Decaf448-Scalar/v1/random", stream(i, 112)) for i in (31, 143)],
       range(1, 6), [1, 3, 5])
 frost("FROST.extra", 5, [23] + [hs("Decaf448-Scalar/v1/random", stream(i, 112)) for i in (31, 143)],

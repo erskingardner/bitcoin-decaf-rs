@@ -1,6 +1,8 @@
 #![no_main]
-use bitcoin_decaf::{PartialSignature, PublicNonce, Signature, SigningKey, VerifyingKey, ecdh};
-use bitcoin_decaf_fuzz::{point, scalar, verify};
+use bitcoin_decaf::{
+    PartialSignature, PublicNonce, Signature, SigningKey, VerifyingKey, ecdh, musig2::AggNonce,
+};
+use bitcoin_decaf_fuzz::{point, point_or_identity, scalar, verify};
 use ed448_goldilocks::DecafScalar;
 use libfuzzer_sys::fuzz_target;
 
@@ -43,6 +45,15 @@ fn parse(input: &[u8]) {
     );
     if let Ok(n) = nonce {
         assert_eq!(n.to_bytes(), input);
+    }
+    let agg_nonce = AggNonce::from_bytes(input);
+    assert_eq!(
+        agg_nonce.is_ok(),
+        halves
+            .is_some_and(|(d, e)| point_or_identity(d).is_some() && point_or_identity(e).is_some())
+    );
+    if let Ok(a) = agg_nonce {
+        assert_eq!(a.to_bytes(), input);
     }
     let signature = Signature::from_bytes(input);
     assert_eq!(

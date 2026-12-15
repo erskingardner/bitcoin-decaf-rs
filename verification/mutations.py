@@ -32,6 +32,7 @@ cases = [
     ("musig2", "self.public = self.public.add_tweak_scalar(&tweak)?;\n        self.tweak += tweak;", "self.tweak += tweak;\n        self.public = self.public.add_tweak_scalar(&tweak)?;", "lib", "musig2::tests::failed_tweak_leaves_the_context_unchanged"),
     ("musig2", "nonces.len() != keys.keys.len()", "nonces.len() < keys.keys.len()", "musig2", "session_takes_exactly_one_nonce_pair_per_key"),
     ("musig2", "r = group::generator();", "r = group::generator().double();", "musig2", "cancelled_nonces_continue_with_the_generator_and_name_their_sender"),
+    ("musig2", "list_hash != self.keys.list_hash || ", "", "lib", "musig2::tests::group_bound_prenonce_rejects_same_aggregate_key_from_different_list"),
     ("frost", "map(|&(id, _)| from_id(id))", "map(|&(id, _)| from_id(id & 255))", "frost", "sparse_multibyte_identifiers"),
     ("frost", "self.id.to_le_bytes()", "(self.id & 255).to_le_bytes()", "frost", "python_transcript_with_two_byte_count_and_identifiers"),
     ("frost", "&commitments, &id_bytes(id)", "&commitments, &id_bytes(id & 255)", "frost", "python_transcript_with_two_byte_count_and_identifiers"),
